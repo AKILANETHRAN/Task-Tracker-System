@@ -2,20 +2,30 @@ import { getDatabase } from '../server/config/database.js';
 import { seedDatabase } from '../server/database/seed.js';
 import { createApp } from '../server/server.js';
 
-let initialized = false;
-let appInstance = null;
+let initPromise = null;
 
-function getApp() {
-  if (!initialized) {
-    const db = getDatabase();
-    seedDatabase(db);
-    appInstance = createApp();
-    initialized = true;
+async function getApp() {
+  if (!initPromise) {
+    initPromise = (async () => {
+      const db = await getDatabase();
+      await seedDatabase(db);
+      return createApp();
+    })().catch((error) => {
+      initPromise = null;
+      throw error;
+    });
   }
-  return appInstance;
+  return initPromise;
 }
 
-export default function handler(req, res) {
-  const app = getApp();
-  return app(req, res);
+export default async function handler(req, res) {
+  try {
+    const app = await getApp();
+    return app(req, res);
+  } catch (error) {
+    console.error('Serverless API initialization failed:', error);
+    return res.status(500).json({
+      error: error.message || 'Server initialization failed.',
+    });
+  }
 }

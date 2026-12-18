@@ -37,8 +37,17 @@ export function createApp() {
   );
   app.use(express.json());
 
-  app.get('/api/health', (_req, res) => {
-    res.status(200).json({ status: 'ok' });
+  app.get('/api/health', async (_req, res) => {
+    try {
+      const db = await getDatabase();
+      await db.queryOne('SELECT 1 AS ok');
+      res.status(200).json({ status: 'ok', database: db.dialect });
+    } catch (error) {
+      res.status(503).json({
+        status: 'error',
+        error: error.message || 'Database connection unavailable.',
+      });
+    }
   });
 
   app.use('/api/auth', authRoutes);
@@ -61,19 +70,19 @@ const isExecutedDirectly =
   path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
 if (isExecutedDirectly) {
-  const db = getDatabase();
-  seedDatabase(db);
+  const db = await getDatabase();
+  await seedDatabase(db);
 
   const port = Number(process.env.PORT) || 5000;
   const app = createApp();
 
   const server = app.listen(port, () => {
-    console.log(`Task Tracker API listening on http://localhost:${port}`);
+    console.log(`Task Tracker API listening on http://localhost:${port} (${db.dialect})`);
   });
 
   const shutdown = () => {
-    server.close(() => {
-      closeDatabase();
+    server.close(async () => {
+      await closeDatabase();
       process.exit(0);
     });
   };

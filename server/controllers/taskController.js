@@ -49,8 +49,8 @@ const TASK_SELECT_SQL = `
   LEFT JOIN users ru ON ru.id = r.reviewed_by
 `;
 
-function formatTaskRow(row, db) {
-  const isOwnerTask = isOwnerAssignedTaskRow(row, db);
+async function formatTaskRow(row, db, ownerNamesSet = null) {
+  const isOwnerTask = await isOwnerAssignedTaskRow(row, db, ownerNamesSet);
 
   return {
     id: row.id,
@@ -81,290 +81,315 @@ function formatTaskRow(row, db) {
   };
 }
 
-function getFormattedTaskById(db, taskId) {
-  const row = db
-    .prepare(`${TASK_SELECT_SQL} WHERE t.id = ?`)
-    .get(taskId);
+async function getFormattedTaskById(db, taskId) {
+  const row = await db.queryOne(`${TASK_SELECT_SQL} WHERE t.id = ?`, [taskId]);
   return row ? formatTaskRow(row, db) : null;
 }
 
-export function getTasks(req, res) {
-  const db = getDatabase();
-  const rows = db
-    .prepare(`${TASK_SELECT_SQL} ORDER BY t.excel_row ASC`)
-    .all();
+export async function getTasks(req, res, next) {
+  try {
+    const db = await getDatabase();
+    const [rows, students, owners] = await Promise.all([
+      db.queryAll(`${TASK_SELECT_SQL} ORDER BY t.excel_row ASC`),
+      db.queryAll(
+        "SELECT id, name, role FROM users WHERE role = 'student' ORDER BY name ASC"
+      ),
+      db.queryAll("SELECT name FROM users WHERE role = 'owner'"),
+    ]);
 
-  const students = db
-    .prepare(
-      "SELECT id, name, role FROM users WHERE role = 'student' ORDER BY name ASC"
-    )
-    .all();
-
-  return res.status(200).json({
-    tasks: rows.map((row) => formatTaskRow(row, db)),
-    students,
-  });
-}
-
-export function updateTaskStatus(req, res) {
-  if (req.user?.role !== ROLES.STUDENT) {
-    return res.status(403).json({
-      error: 'Permission denied: only Students can update task statuses.',
-    });
-  }
-
-  const validation = validateStatusBody(req.body);
-  if (!validation.valid) {
-    return res.status(validation.status).json({ error: validation.error });
-  }
-
-  const { id: taskId } = req.params;
-  const { status: nextStatus } = validation;
-  const db = getDatabase();
-
-  const task = db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId);
-  if (!task) {
-    return res.status(404).json({ error: `Task '${taskId}' not found.` });
-  }
-
-  if (!isTaskAssignedToStudentRow(task, req.user)) {
-    return res.status(403).json({
-      error: 'Permission denied: Students can update status only on tasks assigned to them.',
-    });
-  }
-
-  const existingStatusRow = db
-    .prepare('SELECT status FROM task_statuses WHERE task_id = ?')
-    .get(taskId);
-  const oldStatus = existingStatusRow?.status || DEFAULT_STATUS;
-  const timestamp = new Date().toISOString();
-  const isCompleted = nextStatus === 'Completed';
-
-  const applyUpdate = db.transaction(() => {
-    db.prepare(
-      `INSERT INTO task_statuses (
-         task_id, status, updated_by, updated_by_name, updated_at,
-         completed_by, completed_by_name, completed_at
-       )
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(task_id) DO UPDATE SET
-         status = excluded.status,
-         updated_by = excluded.updated_by,
-         updated_by_name = excluded.updated_by_name,
-         updated_at = excluded.updated_at,
-         completed_by = excluded.completed_by,
-         completed_by_name = excluded.completed_by_name,
-         completed_at = excluded.completed_at`
-    ).run(
-      taskId,
-      nextStatus,
-      req.user.id,
-      req.user.name,
-      timestamp,
-      isCompleted ? req.user.id : null,
-      isCompleted ? req.user.name : null,
-      isCompleted ? timestamp : null
+    const ownerNamesSet = new Set(
+      owners.map((owner) => (owner.name || '').trim().toLowerCase()).filter(Boolean)
     );
 
-    db.prepare(
-      `INSERT INTO activity_logs (
-         task_id, user_id, user_name, user_role, action, old_value, new_value, created_at
-       )
-       VALUES (?, ?, ?, ?, 'STATUS_UPDATED', ?, ?, ?)`
-    ).run(
-      taskId,
-      req.user.id,
-      req.user.name,
-      req.user.role,
-      oldStatus,
-      nextStatus,
-      timestamp
+    const tasks = await Promise.all(
+      rows.map((row) => formatTaskRow(row, db, ownerNamesSet))
     );
-  });
 
-  applyUpdate();
-
-  return res.status(200).json({
-    task: getFormattedTaskById(db, taskId),
-  });
+    return res.status(200).json({
+      tasks,
+      students,
+    });
+  } catch (error) {
+    return next(error);
+  }
 }
 
-export function updateTaskOwner(req, res) {
-  if (req.user?.role !== ROLES.OWNER) {
-    return res.status(403).json({
-      error: 'Permission denied: only Owners can reassign task owners.',
+export async function updateTaskStatus(req, res, next) {
+  try {
+    if (req.user?.role !== ROLES.STUDENT) {
+      return res.status(403).json({
+        error: 'Permission denied: only Students can update task statuses.',
+      });
+    }
+
+    const validation = validateStatusBody(req.body);
+    if (!validation.valid) {
+      return res.status(validation.status).json({ error: validation.error });
+    }
+
+    const { id: taskId } = req.params;
+    const { status: nextStatus } = validation;
+    const db = await getDatabase();
+
+    const task = await db.queryOne('SELECT * FROM tasks WHERE id = ?', [taskId]);
+    if (!task) {
+      return res.status(404).json({ error: `Task '${taskId}' not found.` });
+    }
+
+    if (!isTaskAssignedToStudentRow(task, req.user)) {
+      return res.status(403).json({
+        error:
+          'Permission denied: Students can update status only on tasks assigned to them.',
+      });
+    }
+
+    const existingStatusRow = await db.queryOne(
+      'SELECT status FROM task_statuses WHERE task_id = ?',
+      [taskId]
+    );
+    const oldStatus = existingStatusRow?.status || DEFAULT_STATUS;
+    const timestamp = new Date().toISOString();
+    const isCompleted = nextStatus === 'Completed';
+
+    await db.transaction(async (tx) => {
+      await tx.execute(
+        `INSERT INTO task_statuses (
+           task_id, status, updated_by, updated_by_name, updated_at,
+           completed_by, completed_by_name, completed_at
+         )
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(task_id) DO UPDATE SET
+           status = excluded.status,
+           updated_by = excluded.updated_by,
+           updated_by_name = excluded.updated_by_name,
+           updated_at = excluded.updated_at,
+           completed_by = excluded.completed_by,
+           completed_by_name = excluded.completed_by_name,
+           completed_at = excluded.completed_at`,
+        [
+          taskId,
+          nextStatus,
+          req.user.id,
+          req.user.name,
+          timestamp,
+          isCompleted ? req.user.id : null,
+          isCompleted ? req.user.name : null,
+          isCompleted ? timestamp : null,
+        ]
+      );
+
+      await tx.execute(
+        `INSERT INTO activity_logs (
+           task_id, user_id, user_name, user_role, action, old_value, new_value, created_at
+         )
+         VALUES (?, ?, ?, ?, 'STATUS_UPDATED', ?, ?, ?)`,
+        [
+          taskId,
+          req.user.id,
+          req.user.name,
+          req.user.role,
+          oldStatus,
+          nextStatus,
+          timestamp,
+        ]
+      );
     });
+
+    return res.status(200).json({
+      task: await getFormattedTaskById(db, taskId),
+    });
+  } catch (error) {
+    return next(error);
   }
+}
 
-  const validation = validateOwnerBody(req.body);
-  if (!validation.valid) {
-    return res.status(validation.status).json({ error: validation.error });
-  }
+export async function updateTaskOwner(req, res, next) {
+  try {
+    if (req.user?.role !== ROLES.OWNER) {
+      return res.status(403).json({
+        error: 'Permission denied: only Owners can reassign task owners.',
+      });
+    }
 
-  const { id: taskId } = req.params;
-  const { assignedOwner, studentId } = validation;
-  const db = getDatabase();
+    const validation = validateOwnerBody(req.body);
+    if (!validation.valid) {
+      return res.status(validation.status).json({ error: validation.error });
+    }
 
-  const task = db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId);
-  if (!task) {
-    return res.status(404).json({ error: `Task '${taskId}' not found.` });
-  }
+    const { id: taskId } = req.params;
+    const { assignedOwner, studentId } = validation;
+    const db = await getDatabase();
 
-  const targetStudent = studentId
-    ? db
-        .prepare("SELECT id, name, role FROM users WHERE id = ? AND role = 'student'")
-        .get(studentId)
-    : db
-        .prepare(
-          "SELECT id, name, role FROM users WHERE LOWER(TRIM(name)) = LOWER(?) AND role = 'student'"
+    const task = await db.queryOne('SELECT * FROM tasks WHERE id = ?', [taskId]);
+    if (!task) {
+      return res.status(404).json({ error: `Task '${taskId}' not found.` });
+    }
+
+    const targetStudent = studentId
+      ? await db.queryOne(
+          "SELECT id, name, role FROM users WHERE id = ? AND role = 'student'",
+          [studentId]
         )
-        .get(assignedOwner);
+      : await db.queryOne(
+          "SELECT id, name, role FROM users WHERE LOWER(TRIM(name)) = LOWER(?) AND role = 'student'",
+          [assignedOwner]
+        );
 
-  if (!targetStudent) {
-    return res.status(400).json({
-      error: 'Task owner can only be reassigned to a registered Student.',
+    if (!targetStudent) {
+      return res.status(400).json({
+        error: 'Task owner can only be reassigned to a registered Student.',
+      });
+    }
+
+    const oldOwner = task.assigned_owner;
+    const timestamp = new Date().toISOString();
+
+    await db.transaction(async (tx) => {
+      await tx.execute('UPDATE tasks SET assigned_owner = ? WHERE id = ?', [
+        targetStudent.name,
+        taskId,
+      ]);
+
+      await tx.execute(
+        `INSERT INTO activity_logs (
+           task_id, user_id, user_name, user_role, action, old_value, new_value, created_at
+         )
+         VALUES (?, ?, ?, ?, 'OWNER_REASSIGNED', ?, ?, ?)`,
+        [
+          taskId,
+          req.user.id,
+          req.user.name,
+          req.user.role,
+          oldOwner,
+          targetStudent.name,
+          timestamp,
+        ]
+      );
     });
+
+    return res.status(200).json({
+      task: await getFormattedTaskById(db, taskId),
+    });
+  } catch (error) {
+    return next(error);
   }
-
-  const oldOwner = task.assigned_owner;
-  const timestamp = new Date().toISOString();
-
-  const applyUpdate = db.transaction(() => {
-    db.prepare('UPDATE tasks SET assigned_owner = ? WHERE id = ?').run(
-      targetStudent.name,
-      taskId
-    );
-
-    db.prepare(
-      `INSERT INTO activity_logs (
-         task_id, user_id, user_name, user_role, action, old_value, new_value, created_at
-       )
-       VALUES (?, ?, ?, ?, 'OWNER_REASSIGNED', ?, ?, ?)`
-    ).run(
-      taskId,
-      req.user.id,
-      req.user.name,
-      req.user.role,
-      oldOwner,
-      targetStudent.name,
-      timestamp
-    );
-  });
-
-  applyUpdate();
-
-  return res.status(200).json({
-    task: getFormattedTaskById(db, taskId),
-  });
 }
 
-export function updateTaskReview(req, res) {
-  if (req.user?.role !== ROLES.OWNER) {
-    return res.status(403).json({
-      error: 'Permission denied: only Owners can update Owner Review Status.',
-    });
-  }
+export async function updateTaskReview(req, res, next) {
+  try {
+    if (req.user?.role !== ROLES.OWNER) {
+      return res.status(403).json({
+        error: 'Permission denied: only Owners can update Owner Review Status.',
+      });
+    }
 
-  const validation = validateReviewBody(req.body);
-  if (!validation.valid) {
-    return res.status(validation.status).json({ error: validation.error });
-  }
+    const validation = validateReviewBody(req.body);
+    if (!validation.valid) {
+      return res.status(validation.status).json({ error: validation.error });
+    }
 
-  const { id: taskId } = req.params;
-  const { reviewStatus: nextReviewStatus } = validation;
-  const db = getDatabase();
+    const { id: taskId } = req.params;
+    const { reviewStatus: nextReviewStatus } = validation;
+    const db = await getDatabase();
 
-  const task = db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId);
-  if (!task) {
-    return res.status(404).json({ error: `Task '${taskId}' not found.` });
-  }
+    const task = await db.queryOne('SELECT * FROM tasks WHERE id = ?', [taskId]);
+    if (!task) {
+      return res.status(404).json({ error: `Task '${taskId}' not found.` });
+    }
 
-  if (!isOwnerAssignedTaskRow(task, db)) {
-    return res.status(403).json({
-      error:
-        'Permission denied: Owner Review Status applies only to Owner-assigned tasks.',
-    });
-  }
+    if (!(await isOwnerAssignedTaskRow(task, db))) {
+      return res.status(403).json({
+        error:
+          'Permission denied: Owner Review Status applies only to Owner-assigned tasks.',
+      });
+    }
 
-  const existingReview = db
-    .prepare('SELECT review_status FROM owner_reviews WHERE task_id = ?')
-    .get(taskId);
-  const oldReviewStatus =
-    existingReview?.review_status || DEFAULT_OWNER_REVIEW_STATUS;
-  const timestamp = new Date().toISOString();
-
-  const applyUpdate = db.transaction(() => {
-    db.prepare(
-      `INSERT INTO owner_reviews (
-         task_id, review_status, reviewed_by, reviewed_by_name, reviewed_at
-       )
-       VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT(task_id) DO UPDATE SET
-         review_status = excluded.review_status,
-         reviewed_by = excluded.reviewed_by,
-         reviewed_by_name = excluded.reviewed_by_name,
-         reviewed_at = excluded.reviewed_at`
-    ).run(taskId, nextReviewStatus, req.user.id, req.user.name, timestamp);
-
-    db.prepare(
-      `INSERT INTO activity_logs (
-         task_id, user_id, user_name, user_role, action, old_value, new_value, created_at
-       )
-       VALUES (?, ?, ?, ?, 'REVIEW_UPDATED', ?, ?, ?)`
-    ).run(
-      taskId,
-      req.user.id,
-      req.user.name,
-      req.user.role,
-      oldReviewStatus,
-      nextReviewStatus,
-      timestamp
+    const existingReview = await db.queryOne(
+      'SELECT review_status FROM owner_reviews WHERE task_id = ?',
+      [taskId]
     );
-  });
+    const oldReviewStatus =
+      existingReview?.review_status || DEFAULT_OWNER_REVIEW_STATUS;
+    const timestamp = new Date().toISOString();
 
-  applyUpdate();
+    await db.transaction(async (tx) => {
+      await tx.execute(
+        `INSERT INTO owner_reviews (
+           task_id, review_status, reviewed_by, reviewed_by_name, reviewed_at
+         )
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(task_id) DO UPDATE SET
+           review_status = excluded.review_status,
+           reviewed_by = excluded.reviewed_by,
+           reviewed_by_name = excluded.reviewed_by_name,
+           reviewed_at = excluded.reviewed_at`,
+        [taskId, nextReviewStatus, req.user.id, req.user.name, timestamp]
+      );
 
-  return res.status(200).json({
-    task: getFormattedTaskById(db, taskId),
-  });
+      await tx.execute(
+        `INSERT INTO activity_logs (
+           task_id, user_id, user_name, user_role, action, old_value, new_value, created_at
+         )
+         VALUES (?, ?, ?, ?, 'REVIEW_UPDATED', ?, ?, ?)`,
+        [
+          taskId,
+          req.user.id,
+          req.user.name,
+          req.user.role,
+          oldReviewStatus,
+          nextReviewStatus,
+          timestamp,
+        ]
+      );
+    });
+
+    return res.status(200).json({
+      task: await getFormattedTaskById(db, taskId),
+    });
+  } catch (error) {
+    return next(error);
+  }
 }
 
-export function getActivityLogs(req, res) {
-  const db = getDatabase();
-  const taskId =
-    typeof req.query.taskId === 'string' ? req.query.taskId.trim() : '';
-  const requestedLimit = Number.parseInt(req.query.limit, 10);
-  const limit =
-    Number.isFinite(requestedLimit) && requestedLimit > 0
-      ? Math.min(requestedLimit, 200)
-      : 100;
+export async function getActivityLogs(req, res, next) {
+  try {
+    const db = await getDatabase();
+    const taskId =
+      typeof req.query.taskId === 'string' ? req.query.taskId.trim() : '';
+    const requestedLimit = Number.parseInt(req.query.limit, 10);
+    const limit =
+      Number.isFinite(requestedLimit) && requestedLimit > 0
+        ? Math.min(requestedLimit, 200)
+        : 100;
 
-  const baseQuery = `
-    SELECT
-      al.id,
-      al.task_id,
-      t.title AS task_title,
-      al.user_id,
-      COALESCE(u.name, al.user_name, 'Deleted User') AS user_name,
-      COALESCE(u.role, al.user_role, 'unknown') AS user_role,
-      al.action,
-      al.old_value,
-      al.new_value,
-      al.created_at
-    FROM activity_logs al
-    LEFT JOIN users u ON u.id = al.user_id
-    JOIN tasks t ON t.id = al.task_id
-  `;
+    const baseQuery = `
+      SELECT
+        al.id,
+        al.task_id,
+        t.title AS task_title,
+        al.user_id,
+        COALESCE(u.name, al.user_name, 'Deleted User') AS user_name,
+        COALESCE(u.role, al.user_role, 'unknown') AS user_role,
+        al.action,
+        al.old_value,
+        al.new_value,
+        al.created_at
+      FROM activity_logs al
+      LEFT JOIN users u ON u.id = al.user_id
+      JOIN tasks t ON t.id = al.task_id
+    `;
 
-  const rows = taskId
-    ? db
-        .prepare(`${baseQuery} WHERE al.task_id = ? ORDER BY al.id DESC LIMIT ?`)
-        .all(taskId, limit)
-    : db
-        .prepare(`${baseQuery} ORDER BY al.id DESC LIMIT ?`)
-        .all(limit);
+    const rows = taskId
+      ? await db.queryAll(
+          `${baseQuery} WHERE al.task_id = ? ORDER BY al.id DESC LIMIT ?`,
+          [taskId, limit]
+        )
+      : await db.queryAll(`${baseQuery} ORDER BY al.id DESC LIMIT ?`, [limit]);
 
-  return res.status(200).json({
-    logs: rows,
-  });
+    return res.status(200).json({
+      logs: rows,
+    });
+  } catch (error) {
+    return next(error);
+  }
 }

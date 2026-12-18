@@ -7,26 +7,22 @@ import {
 /**
  * List all registered user accounts (without password hashes).
  */
-export function listRegisteredUsers(db) {
-  return db
-    .prepare(
-      'SELECT id, name, phone, role, created_at FROM users ORDER BY created_at ASC, name ASC'
-    )
-    .all()
-    .map(sanitizeDbUser);
+export async function listRegisteredUsers(db) {
+  const rows = await db.queryAll(
+    'SELECT id, name, phone, role, created_at FROM users ORDER BY created_at ASC, name ASC'
+  );
+  return rows.map(sanitizeDbUser);
 }
 
 /**
  * Find all tasks currently assigned to the given user.
  */
-export function getUserAssignedTasks(db, user) {
+export async function getUserAssignedTasks(db, user) {
   if (!user) return [];
 
-  const allTasks = db
-    .prepare(
-      'SELECT id, title, original_owner, assigned_owner, stage FROM tasks ORDER BY excel_row ASC'
-    )
-    .all();
+  const allTasks = await db.queryAll(
+    'SELECT id, title, original_owner, assigned_owner, stage FROM tasks ORDER BY excel_row ASC'
+  );
 
   if (user.role === ROLES.STUDENT) {
     return allTasks.filter((task) => isTaskAssignedToStudentRow(task, user));
@@ -38,9 +34,10 @@ export function getUserAssignedTasks(db, user) {
   );
 
   if (user.role === ROLES.OWNER) {
-    const ownerCount = db
-      .prepare("SELECT COUNT(*) AS count FROM users WHERE role = 'owner'")
-      .get().count;
+    const ownerCountRow = await db.queryOne(
+      "SELECT COUNT(*) AS count FROM users WHERE role = 'owner'"
+    );
+    const ownerCount = Number(ownerCountRow?.count ?? 0);
 
     if (ownerCount <= 1) {
       const genericOwnerTasks = allTasks.filter(
@@ -61,7 +58,7 @@ export function getUserAssignedTasks(db, user) {
 /**
  * Inspect a registered user by phone number and check whether deletion is safe.
  */
-export function previewUserDeletion(db, phone) {
+export async function previewUserDeletion(db, phone) {
   const normalizedPhone = typeof phone === 'string' ? phone.trim() : '';
   if (!/^\d{10}$/.test(normalizedPhone)) {
     return {
@@ -73,11 +70,10 @@ export function previewUserDeletion(db, phone) {
     };
   }
 
-  const row = db
-    .prepare(
-      'SELECT id, name, phone, role, created_at FROM users WHERE phone = ?'
-    )
-    .get(normalizedPhone);
+  const row = await db.queryOne(
+    'SELECT id, name, phone, role, created_at FROM users WHERE phone = ?',
+    [normalizedPhone]
+  );
 
   if (!row) {
     return {
@@ -90,7 +86,7 @@ export function previewUserDeletion(db, phone) {
   }
 
   const user = sanitizeDbUser(row);
-  const assignedTasks = getUserAssignedTasks(db, user);
+  const assignedTasks = await getUserAssignedTasks(db, user);
 
   return {
     found: true,
@@ -105,7 +101,7 @@ export function previewUserDeletion(db, phone) {
  * Safely delete a single registered user account by phone number.
  * Preserves all 26 tasks, task_statuses, owner_reviews, and activity_logs.
  */
-export function deleteUserByPhone(db, phone, { confirmed = false } = {}) {
+export async function deleteUserByPhone(db, phone, { confirmed = false } = {}) {
   if (confirmed !== true) {
     return {
       deleted: false,
@@ -116,8 +112,8 @@ export function deleteUserByPhone(db, phone, { confirmed = false } = {}) {
 
   const normalizedPhone = typeof phone === 'string' ? phone.trim() : '';
 
-  const runDelete = db.transaction(() => {
-    const preview = previewUserDeletion(db, normalizedPhone);
+  return db.transaction(async (tx) => {
+    const preview = await previewUserDeletion(tx, normalizedPhone);
     if (!preview.found) {
       return {
         deleted: false,
@@ -138,23 +134,27 @@ export function deleteUserByPhone(db, phone, { confirmed = false } = {}) {
 
     const target = preview.user;
 
-    // Preserve display names/roles in historical records before clearing user FK references
-    db.prepare(
-      'UPDATE task_statuses SET updated_by_name = COALESCE(updated_by_name, ?) WHERE updated_by = ?'
-    ).run(target.name, target.id);
-    db.prepare(
-      'UPDATE task_statuses SET completed_by_name = COALESCE(completed_by_name, ?) WHERE completed_by = ?'
-    ).run(target.name, target.id);
-    db.prepare(
-      'UPDATE owner_reviews SET reviewed_by_name = COALESCE(reviewed_by_name, ?) WHERE reviewed_by = ?'
-    ).run(target.name, target.id);
-    db.prepare(
-      'UPDATE activity_logs SET user_name = COALESCE(user_name, ?), user_role = COALESCE(user_role, ?) WHERE user_id = ?'
-    ).run(target.name, target.role, target.id);
+    await tx.execute(
+      'UPDATE task_statuses SET updated_by_name = COALESCE(updated_by_name, ?) WHERE updated_by = ?',
+      [target.name, target.id]
+    );
+    await tx.execute(
+      'UPDATE task_statuses SET completed_by_name = COALESCE(completed_by_name, ?) WHERE completed_by = ?',
+      [target.name, target.id]
+    );
+    await tx.execute(
+      'UPDATE owner_reviews SET reviewed_by_name = COALESCE(reviewed_by_name, ?) WHERE reviewed_by = ?',
+      [target.name, target.id]
+    );
+    await tx.execute(
+      'UPDATE activity_logs SET user_name = COALESCE(user_name, ?), user_role = COALESCE(user_role, ?) WHERE user_id = ?',
+      [target.name, target.role, target.id]
+    );
 
-    const result = db
-      .prepare('DELETE FROM users WHERE id = ? AND phone = ?')
-      .run(target.id, target.phone);
+    const result = await tx.execute(
+      'DELETE FROM users WHERE id = ? AND phone = ?',
+      [target.id, target.phone]
+    );
 
     if (result.changes !== 1) {
       throw new Error(`Expected to delete 1 user row, deleted ${result.changes}.`);
@@ -165,6 +165,4 @@ export function deleteUserByPhone(db, phone, { confirmed = false } = {}) {
       deletedUser: target,
     };
   });
-
-  return runDelete();
 }

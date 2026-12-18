@@ -2,9 +2,9 @@ import { getDatabase } from '../config/database.js';
 import { verifyAuthToken } from '../utils/jwt.js';
 
 /**
- * Verify JWT Bearer token and attach the current safe user row from SQLite.
+ * Verify JWT Bearer token and attach the current safe user row from the database.
  */
-export function authenticateToken(req, res, next) {
+export async function authenticateToken(req, res, next) {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
     return res.status(401).json({
@@ -21,12 +21,11 @@ export function authenticateToken(req, res, next) {
 
   try {
     const decoded = verifyAuthToken(token);
-    const db = getDatabase();
-    const user = db
-      .prepare(
-        'SELECT id, name, phone, role, created_at FROM users WHERE id = ?'
-      )
-      .get(decoded.sub);
+    const db = await getDatabase();
+    const user = await db.queryOne(
+      'SELECT id, name, phone, role, created_at FROM users WHERE id = ?',
+      [decoded.sub]
+    );
 
     if (!user) {
       return res.status(401).json({
@@ -36,9 +35,12 @@ export function authenticateToken(req, res, next) {
 
     req.user = user;
     return next();
-  } catch {
-    return res.status(401).json({
-      error: 'Invalid or expired authentication token.',
-    });
+  } catch (error) {
+    if (error?.name === 'JsonWebTokenError' || error?.name === 'TokenExpiredError') {
+      return res.status(401).json({
+        error: 'Invalid or expired authentication token.',
+      });
+    }
+    return next(error);
   }
 }

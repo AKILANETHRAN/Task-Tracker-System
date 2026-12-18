@@ -19,7 +19,7 @@ export function sanitizeDbUser(userRow) {
 }
 
 /**
- * Determine whether a SQLite task row is currently assigned to the given Student.
+ * Determine whether a task row is currently assigned to the given Student.
  */
 export function isTaskAssignedToStudentRow(taskRow, studentUser) {
   if (!taskRow || !studentUser?.name) return false;
@@ -34,22 +34,26 @@ export function isTaskAssignedToStudentRow(taskRow, studentUser) {
 }
 
 /**
- * Determine whether a SQLite task row is currently assigned to an Owner account.
+ * Determine whether a task row is currently assigned to an Owner account.
  */
-export function isOwnerAssignedTaskRow(taskRow, db) {
+export async function isOwnerAssignedTaskRow(taskRow, db, ownerNamesSet = null) {
   if (!taskRow) return false;
   const effectiveOwner = (taskRow.assigned_owner || '').trim();
   if (!effectiveOwner) return false;
 
-  if (effectiveOwner.toLowerCase() === 'owner') {
+  const lowerOwner = effectiveOwner.toLowerCase();
+  if (lowerOwner === 'owner') {
     return true;
   }
 
-  const ownerMatch = db
-    .prepare(
-      "SELECT id FROM users WHERE role = 'owner' AND LOWER(TRIM(name)) = LOWER(?)"
-    )
-    .get(effectiveOwner);
+  if (ownerNamesSet) {
+    return ownerNamesSet.has(lowerOwner);
+  }
+
+  const ownerMatch = await db.queryOne(
+    "SELECT id FROM users WHERE role = 'owner' AND LOWER(TRIM(name)) = LOWER(?)",
+    [effectiveOwner]
+  );
 
   return Boolean(ownerMatch);
 }

@@ -15,47 +15,17 @@ const BCRYPT_SALT_ROUNDS = 10;
  * Idempotently seed the 7 default accounts (matching existing accounts by phone number
  * and updating their name, role, and password hash without changing existing IDs),
  * plus all 26 original Excel tasks and initial status/review rows.
- * Never deletes other accounts or overwrites existing task updates.
+ * Works identically on both PostgreSQL (Neon) and SQLite.
  */
-export function seedDatabase(db = getDatabase()) {
-  const selectUserByPhoneStmt = db.prepare(
-    'SELECT id, name, phone, password_hash, role FROM users WHERE phone = ?'
-  );
-  const insertUserStmt = db.prepare(`
-    INSERT INTO users (id, name, phone, password_hash, role, created_at)
-    VALUES (@id, @name, @phone, @password_hash, @role, @created_at)
-  `);
-  const updateUserByIdStmt = db.prepare(`
-    UPDATE users
-    SET name = @name,
-        role = @role,
-        password_hash = @password_hash
-    WHERE id = @id
-  `);
+export async function seedDatabase(dbArg) {
+  const db = dbArg || (await getDatabase());
 
-  const insertTaskStmt = db.prepare(`
-    INSERT OR IGNORE INTO tasks (
-      id, excel_row, day, title, original_owner, assigned_owner,
-      batch, start_date, end_date, duration, stage, dependencies, milestone
-    )
-    VALUES (
-      @id, @excel_row, @day, @title, @original_owner, @assigned_owner,
-      @batch, @start_date, @end_date, @duration, @stage, @dependencies, @milestone
-    )
-  `);
-
-  const insertDefaultStatusStmt = db.prepare(`
-    INSERT OR IGNORE INTO task_statuses (task_id, status)
-    VALUES (?, ?)
-  `);
-
-  const insertDefaultReviewStmt = db.prepare(`
-    INSERT OR IGNORE INTO owner_reviews (task_id, review_status)
-    VALUES (?, ?)
-  `);
-
-  const userActions = PREDEFINED_USERS.map((user) => {
-    const existing = selectUserByPhoneStmt.get(user.phone);
+  const userActions = [];
+  for (const user of PREDEFINED_USERS) {
+    const existing = await db.queryOne(
+      'SELECT id, name, phone, password_hash, role FROM users WHERE phone = ?',
+      [user.phone]
+    );
 
     if (existing) {
       const passwordMatches = bcrypt.compareSync(
@@ -67,7 +37,7 @@ export function seedDatabase(db = getDatabase()) {
         existing.role !== user.role ||
         !passwordMatches;
 
-      return {
+      userActions.push({
         mode: needsUpdate ? 'update' : 'noop',
         payload: needsUpdate
           ? {
@@ -79,72 +49,104 @@ export function seedDatabase(db = getDatabase()) {
                 : bcrypt.hashSync(user.password, BCRYPT_SALT_ROUNDS),
             }
           : null,
-      };
+      });
+    } else {
+      userActions.push({
+        mode: 'insert',
+        payload: {
+          id: user.id,
+          name: user.name,
+          phone: user.phone,
+          password_hash: bcrypt.hashSync(user.password, BCRYPT_SALT_ROUNDS),
+          role: user.role,
+          created_at: user.registeredAt || new Date().toISOString(),
+        },
+      });
     }
+  }
 
-    return {
-      mode: 'insert',
-      payload: {
-        id: user.id,
-        name: user.name,
-        phone: user.phone,
-        password_hash: bcrypt.hashSync(user.password, BCRYPT_SALT_ROUNDS),
-        role: user.role,
-        created_at: user.registeredAt || new Date().toISOString(),
-      },
-    };
-  });
-
-  const runSeed = db.transaction(() => {
+  return db.transaction(async (tx) => {
     let insertedUsers = 0;
     let updatedUsers = 0;
     let insertedTasks = 0;
 
     for (const action of userActions) {
       if (action.mode === 'insert') {
-        const result = insertUserStmt.run(action.payload);
+        const { id, name, phone, password_hash, role, created_at } = action.payload;
+        const result = await tx.execute(
+          `INSERT INTO users (id, name, phone, password_hash, role, created_at)
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT(phone) DO NOTHING`,
+          [id, name, phone, password_hash, role, created_at]
+        );
         insertedUsers += result.changes;
       } else if (action.mode === 'update') {
-        const result = updateUserByIdStmt.run(action.payload);
+        const { id, name, role, password_hash } = action.payload;
+        const result = await tx.execute(
+          `UPDATE users
+           SET name = ?, role = ?, password_hash = ?
+           WHERE id = ?`,
+          [name, role, password_hash, id]
+        );
         updatedUsers += result.changes;
       }
     }
 
     for (const task of EXCEL_TASKS) {
-      const result = insertTaskStmt.run({
-        id: task.id,
-        excel_row: task.excelRow,
-        day: task.day,
-        title: task.title,
-        original_owner: task.owner,
-        assigned_owner: task.owner,
-        batch: task.batch,
-        start_date: task.startDate,
-        end_date: task.endDate,
-        duration: task.durationLabel,
-        stage: task.stage,
-        dependencies: task.dependencies,
-        milestone: task.milestone || null,
-      });
+      const result = await tx.execute(
+        `INSERT INTO tasks (
+           id, excel_row, day, title, original_owner, assigned_owner,
+           batch, start_date, end_date, duration, stage, dependencies, milestone
+         )
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO NOTHING`,
+        [
+          task.id,
+          task.excelRow,
+          task.day,
+          task.title,
+          task.owner,
+          task.owner,
+          task.batch,
+          task.startDate,
+          task.endDate,
+          task.durationLabel,
+          task.stage,
+          task.dependencies,
+          task.milestone || null,
+        ]
+      );
       insertedTasks += result.changes;
 
-      insertDefaultStatusStmt.run(task.id, DEFAULT_STATUS);
+      await tx.execute(
+        `INSERT INTO task_statuses (task_id, status)
+         VALUES (?, ?)
+         ON CONFLICT(task_id) DO NOTHING`,
+        [task.id, DEFAULT_STATUS]
+      );
 
       if (task.owner.trim().toLowerCase() === 'owner') {
-        insertDefaultReviewStmt.run(task.id, DEFAULT_OWNER_REVIEW_STATUS);
+        await tx.execute(
+          `INSERT INTO owner_reviews (task_id, review_status)
+           VALUES (?, ?)
+           ON CONFLICT(task_id) DO NOTHING`,
+          [task.id, DEFAULT_OWNER_REVIEW_STATUS]
+        );
       }
     }
 
+    const userCountRow = await tx.queryOne('SELECT COUNT(*) AS count FROM users');
+    const taskCountRow = await tx.queryOne('SELECT COUNT(*) AS count FROM tasks');
+
     return {
+      dialect: db.dialect,
       insertedUsers,
       updatedUsers,
       insertedTasks,
-      totalUsers: db.prepare('SELECT COUNT(*) AS count FROM users').get().count,
-      totalTasks: db.prepare('SELECT COUNT(*) AS count FROM tasks').get().count,
+      totalUsers: Number(userCountRow?.count ?? 0),
+      totalTasks: Number(taskCountRow?.count ?? 0),
     };
   });
-
-  return runSeed();
 }
 
 const isExecutedDirectly =
@@ -153,10 +155,10 @@ const isExecutedDirectly =
 
 if (isExecutedDirectly) {
   try {
-    const db = getDatabase();
-    const summary = seedDatabase(db);
+    const db = await getDatabase();
+    const summary = await seedDatabase(db);
     console.log('Database seeded successfully:', summary);
   } finally {
-    closeDatabase();
+    await closeDatabase();
   }
 }

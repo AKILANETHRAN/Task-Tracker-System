@@ -18,11 +18,11 @@ function getPhoneArg(argv) {
 }
 
 async function runCli() {
-  const db = getDatabase();
+  const db = await getDatabase();
   const rl = readline.createInterface({ input, output });
 
   try {
-    const users = listRegisteredUsers(db);
+    const users = await listRegisteredUsers(db);
     if (users.length === 0) {
       console.log('No registered users found in the database.');
       return;
@@ -51,7 +51,7 @@ async function runCli() {
       }
     }
 
-    const preview = previewUserDeletion(db, selectedPhone);
+    const preview = await previewUserDeletion(db, selectedPhone);
     if (!preview.found) {
       console.error(`\nError: ${preview.error}`);
       process.exitCode = 1;
@@ -90,7 +90,7 @@ async function runCli() {
       return;
     }
 
-    const result = deleteUserByPhone(db, preview.user.phone, {
+    const result = await deleteUserByPhone(db, preview.user.phone, {
       confirmed: true,
     });
 
@@ -108,7 +108,7 @@ async function runCli() {
     );
   } finally {
     rl.close();
-    closeDatabase();
+    await closeDatabase();
   }
 }
 

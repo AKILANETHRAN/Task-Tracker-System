@@ -9,9 +9,11 @@
     "start": "node server.js",
     "dev": "node --watch server.js",
     "seed": "node database/seed.js",
-    "delete-user": "node database/deleteUser.js"
+    "delete-user": "node database/deleteUser.js",
+    "migrate:pg": "node database/migrateSqliteToPostgres.js"
   },
   "dependencies": {
+    "@neondatabase/serverless": "^1.2.2",
     "bcryptjs": "^2.4.3",
     "better-sqlite3": "^13.2.0",
     "cors": "^2.8.5",
