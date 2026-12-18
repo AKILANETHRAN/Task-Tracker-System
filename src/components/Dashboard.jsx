@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   DEFAULT_STATUS,
   TASK_SOURCE_METADATA,
@@ -7,18 +7,17 @@ import {
 } from '../data/tasks';
 import { ROLE_LABELS } from '../data/users';
 import {
-  loadOriginalTasks,
-  loadOwnerReviews,
-  loadRegisteredStudents,
-  loadTaskOwners,
-  loadTaskStatuses,
-  loadUsers,
-  saveOwnerReviewUpdate,
-  saveTaskOwnerUpdate,
-  saveTaskStatusUpdate,
-} from '../utils/localStorage';
+  fetchActivityLogsApi,
+  fetchTasksApi,
+  updateTaskOwnerApi,
+  updateTaskReviewApi,
+  updateTaskStatusApi,
+} from '../utils/api';
+import ActivityLog from './ActivityLog';
 import TaskFilters from './TaskFilters';
 import TaskTable from './TaskTable';
+
+const POLL_INTERVAL_MS = 10000;
 
 const INITIAL_FILTERS = {
   search: '',
@@ -30,64 +29,158 @@ const INITIAL_FILTERS = {
   sortDir: 'asc',
 };
 
-export default function Dashboard({ user, permissions }) {
-  const [tasks] = useState(() => loadOriginalTasks());
-  const [statusMap, setStatusMap] = useState(() => loadTaskStatuses());
-  const [ownerMap, setOwnerMap] = useState(() => loadTaskOwners());
-  const [ownerReviewMap, setOwnerReviewMap] = useState(() => loadOwnerReviews());
-  const [allUsers, setAllUsers] = useState(() => loadUsers());
-  const [registeredStudents, setRegisteredStudents] = useState(() =>
-    loadRegisteredStudents()
-  );
+export default function Dashboard({
+  user,
+  token,
+  permissions,
+  onAuthExpired,
+}) {
+  const [tasks, setTasks] = useState([]);
+  const [registeredStudents, setRegisteredStudents] = useState([]);
+  const [activityLogs, setActivityLogs] = useState([]);
   const [filters, setFilters] = useState(INITIAL_FILTERS);
-  const [permissionNotice, setPermissionNotice] = useState('');
+  const [isLoading, setIsLoading] = useState(true);
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [updatingTaskId, setUpdatingTaskId] = useState(null);
+  const [apiError, setApiError] = useState('');
+  const [lastSyncedAt, setLastSyncedAt] = useState(null);
+
+  const handleApiFailure = useCallback(
+    (error, fallbackMessage) => {
+      if (error?.status === 401) {
+        onAuthExpired();
+        return;
+      }
+      setApiError(error?.message || fallbackMessage);
+    },
+    [onAuthExpired]
+  );
+
+  const refreshWorkspaceData = useCallback(
+    async ({ silent = false } = {}) => {
+      if (!token) return;
+
+      if (!silent) {
+        setIsSyncing(true);
+      }
+
+      try {
+        const [tasksPayload, activityPayload] = await Promise.all([
+          fetchTasksApi(token),
+          fetchActivityLogsApi(token),
+        ]);
+
+        setTasks(Array.isArray(tasksPayload.tasks) ? tasksPayload.tasks : []);
+        setRegisteredStudents(
+          Array.isArray(tasksPayload.students) ? tasksPayload.students : []
+        );
+        setActivityLogs(
+          Array.isArray(activityPayload.logs) ? activityPayload.logs : []
+        );
+        setApiError('');
+        setLastSyncedAt(new Date().toISOString());
+      } catch (error) {
+        handleApiFailure(
+          error,
+          'Unable to load latest tasks from the server.'
+        );
+      } finally {
+        setIsLoading(false);
+        setIsSyncing(false);
+      }
+    },
+    [token, handleApiFailure]
+  );
 
   useEffect(() => {
-    const handleStorageChange = () => {
-      setStatusMap(loadTaskStatuses());
-      setOwnerMap(loadTaskOwners());
-      setOwnerReviewMap(loadOwnerReviews());
-      setAllUsers(loadUsers());
-      setRegisteredStudents(loadRegisteredStudents());
+    refreshWorkspaceData({ silent: false });
+  }, [refreshWorkspaceData]);
+
+  useEffect(() => {
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        refreshWorkspaceData({ silent: true });
+      }
+    }, POLL_INTERVAL_MS);
+
+    const handleFocus = () => {
+      refreshWorkspaceData({ silent: true });
     };
 
-    window.addEventListener('storage', handleStorageChange);
-    return () => window.removeEventListener('storage', handleStorageChange);
-  }, []);
+    window.addEventListener('focus', handleFocus);
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', handleFocus);
+    };
+  }, [refreshWorkspaceData]);
 
-  const handleStatusChange = (taskId, nextStatus) => {
+  const applyTaskPatch = (updatedTask) => {
+    if (!updatedTask) return;
+    setTasks((prev) =>
+      prev.map((item) => (item.id === updatedTask.id ? updatedTask : item))
+    );
+  };
+
+  const handleStatusChange = async (taskId, nextStatus) => {
     if (!permissions.canUpdateTaskStatus) {
-      setPermissionNotice('Permission denied: only Students can update task statuses.');
+      setApiError('Permission denied: only Students can update task statuses.');
       return;
     }
 
-    const result = saveTaskStatusUpdate(taskId, nextStatus, user);
-    setStatusMap(result.statuses);
-    setPermissionNotice(result.success ? '' : result.error || '');
+    setUpdatingTaskId(taskId);
+    setApiError('');
+
+    try {
+      const response = await updateTaskStatusApi(taskId, nextStatus, token);
+      applyTaskPatch(response.task);
+      await refreshWorkspaceData({ silent: true });
+    } catch (error) {
+      handleApiFailure(error, 'Failed to update task status.');
+    } finally {
+      setUpdatingTaskId(null);
+    }
   };
 
-  const handleOwnerChange = (taskId, nextOwnerName) => {
+  const handleOwnerChange = async (taskId, nextOwnerName) => {
     if (!permissions.canUpdateTaskOwner) {
-      setPermissionNotice('Permission denied: only Owners can reassign task owners.');
+      setApiError('Permission denied: only Owners can reassign task owners.');
       return;
     }
 
-    const result = saveTaskOwnerUpdate(taskId, nextOwnerName, user);
-    setOwnerMap(result.owners);
-    setPermissionNotice(result.success ? '' : result.error || '');
+    setUpdatingTaskId(taskId);
+    setApiError('');
+
+    try {
+      const response = await updateTaskOwnerApi(taskId, nextOwnerName, token);
+      applyTaskPatch(response.task);
+      await refreshWorkspaceData({ silent: true });
+    } catch (error) {
+      handleApiFailure(error, 'Failed to reassign task owner.');
+    } finally {
+      setUpdatingTaskId(null);
+    }
   };
 
-  const handleOwnerReviewChange = (taskId, nextReviewStatus) => {
+  const handleOwnerReviewChange = async (taskId, nextReviewStatus) => {
     if (!permissions.canUpdateOwnerReview) {
-      setPermissionNotice(
+      setApiError(
         'Permission denied: only Owners can update Owner Review Status.'
       );
       return;
     }
 
-    const result = saveOwnerReviewUpdate(taskId, nextReviewStatus, user);
-    setOwnerReviewMap(result.reviews);
-    setPermissionNotice(result.success ? '' : result.error || '');
+    setUpdatingTaskId(taskId);
+    setApiError('');
+
+    try {
+      const response = await updateTaskReviewApi(taskId, nextReviewStatus, token);
+      applyTaskPatch(response.task);
+      await refreshWorkspaceData({ silent: true });
+    } catch (error) {
+      handleApiFailure(error, 'Failed to update Owner Review Status.');
+    } finally {
+      setUpdatingTaskId(null);
+    }
   };
 
   const handleFilterChange = (key, value) => {
@@ -113,13 +206,13 @@ export default function Dashboard({ user, permissions }) {
   const memberOptions = useMemo(() => {
     const names = new Set(registeredStudents.map((student) => student.name));
     const hasOwnerTasks = tasks.some(
-      (task) => (ownerMap[task.id]?.owner || task.owner) === 'Owner'
+      (task) => (task.assignedOwner || task.originalOwner) === 'Owner'
     );
     if (hasOwnerTasks) {
       names.add('Owner');
     }
     return Array.from(names);
-  }, [registeredStudents, tasks, ownerMap]);
+  }, [registeredStudents, tasks]);
 
   const summary = useMemo(() => {
     let notStarted = 0;
@@ -127,7 +220,7 @@ export default function Dashboard({ user, permissions }) {
     let completed = 0;
 
     for (const task of tasks) {
-      const status = statusMap[task.id]?.status || DEFAULT_STATUS;
+      const status = task.status || DEFAULT_STATUS;
       if (status === 'Completed') {
         completed += 1;
       } else if (status === 'In Progress') {
@@ -148,7 +241,7 @@ export default function Dashboard({ user, permissions }) {
       completed,
       completionPct,
     };
-  }, [tasks, statusMap]);
+  }, [tasks]);
 
   const visibleTasks = useMemo(() => {
     const query = filters.search.trim().toLowerCase();
@@ -161,7 +254,7 @@ export default function Dashboard({ user, permissions }) {
         if (!matchesQuery) return false;
       }
 
-      const effectiveOwner = ownerMap[task.id]?.owner || task.owner;
+      const effectiveOwner = task.assignedOwner || task.originalOwner;
       if (!matchesAssignedMember(effectiveOwner, filters.member)) {
         return false;
       }
@@ -174,7 +267,7 @@ export default function Dashboard({ user, permissions }) {
         return false;
       }
 
-      const taskStatus = statusMap[task.id]?.status || DEFAULT_STATUS;
+      const taskStatus = task.status || DEFAULT_STATUS;
       if (filters.status !== 'All' && taskStatus !== filters.status) {
         return false;
       }
@@ -210,7 +303,7 @@ export default function Dashboard({ user, permissions }) {
 
       return comparison * direction;
     });
-  }, [tasks, statusMap, ownerMap, filters]);
+  }, [tasks, filters]);
 
   const roleLabel = ROLE_LABELS[permissions.role] || user.role;
 
@@ -238,8 +331,16 @@ export default function Dashboard({ user, permissions }) {
         pillText: 'Mentor · Read-Only Access',
         title: `Mentor Access (${roleLabel} · Read-Only):`,
         message:
-          'You can view all tasks, dashboard summaries, task statuses, Owner Review statuses, assigned students, and update history. Modifying statuses, owners, or task details is disabled.',
+          'You can view all tasks, dashboard summaries, task statuses, Owner Review statuses, assigned students, and activity history. Modifying statuses, owners, or task details is disabled.',
       };
+
+  const formattedSyncTime = lastSyncedAt
+    ? new Date(lastSyncedAt).toLocaleTimeString([], {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      })
+    : null;
 
   return (
     <main className="workspace-container">
@@ -247,12 +348,19 @@ export default function Dashboard({ user, permissions }) {
         <strong>{roleBannerConfig.title}</strong> {roleBannerConfig.message}
       </div>
 
-      {permissionNotice && (
-        <div className="alert-error" role="alert">
+      {apiError && (
+        <div className="alert-error sync-alert" role="alert">
           <span className="alert-icon" aria-hidden="true">
             !
           </span>
-          <span>{permissionNotice}</span>
+          <span className="sync-alert-text">{apiError}</span>
+          <button
+            type="button"
+            className="btn-reset-filters"
+            onClick={() => refreshWorkspaceData({ silent: false })}
+          >
+            Retry
+          </button>
         </div>
       )}
 
@@ -260,17 +368,34 @@ export default function Dashboard({ user, permissions }) {
         <div className="dashboard-header-top">
           <div>
             <p className="section-eyebrow">
-              Source: {TASK_SOURCE_METADATA.fileName} ·{' '}
-              {TASK_SOURCE_METADATA.sheetName}
+              Source: SQLite · {TASK_SOURCE_METADATA.fileName} (
+              {TASK_SOURCE_METADATA.sheetName})
             </p>
             <h1 id="dashboard-title" className="welcome-title">
               Project Task Dashboard
             </h1>
           </div>
 
-          <span className={`access-pill ${roleBannerConfig.pillClass}`}>
-            {roleBannerConfig.pillText}
-          </span>
+          <div className="dashboard-header-actions">
+            <span className="sync-indicator">
+              {isSyncing
+                ? 'Syncing...'
+                : formattedSyncTime
+                ? `Synced ${formattedSyncTime}`
+                : 'Connecting...'}
+            </span>
+            <button
+              type="button"
+              className="btn-reset-filters"
+              onClick={() => refreshWorkspaceData({ silent: false })}
+              disabled={isSyncing}
+            >
+              Refresh
+            </button>
+            <span className={`access-pill ${roleBannerConfig.pillClass}`}>
+              {roleBannerConfig.pillText}
+            </span>
+          </div>
         </div>
 
         <div className="summary-cards-grid">
@@ -329,19 +454,19 @@ export default function Dashboard({ user, permissions }) {
       <TaskTable
         tasks={visibleTasks}
         currentUser={user}
-        allUsers={allUsers}
-        statusMap={statusMap}
-        ownerMap={ownerMap}
-        ownerReviewMap={ownerReviewMap}
         registeredStudents={registeredStudents}
         canUpdateStatus={permissions.canUpdateTaskStatus}
         canUpdateOwner={permissions.canUpdateTaskOwner}
         canUpdateOwnerReview={permissions.canUpdateOwnerReview}
+        updatingTaskId={updatingTaskId}
+        isLoading={isLoading}
         onStatusChange={handleStatusChange}
         onOwnerChange={handleOwnerChange}
         onOwnerReviewChange={handleOwnerReviewChange}
         onResetFilters={handleResetFilters}
       />
+
+      <ActivityLog logs={activityLogs} isLoading={isLoading} />
     </main>
   );
 }

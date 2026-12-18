@@ -3,7 +3,6 @@ import {
   DEFAULT_STATUS,
   OWNER_REVIEW_STATUSES,
   TASK_STATUSES,
-  isOwnerAssignedTask,
   isTaskAssignedToStudent,
   isTaskOverdue,
 } from '../data/tasks';
@@ -31,26 +30,24 @@ function formatTimestamp(isoString) {
   });
 }
 
-function getLatestUpdateMeta(statusRecord, reviewRecord, isOwnerTask) {
-  const statusTime = statusRecord?.updatedAt
-    ? new Date(statusRecord.updatedAt).getTime()
-    : 0;
+function getLatestUpdateMeta(task) {
+  const statusTime = task.updatedAt ? new Date(task.updatedAt).getTime() : 0;
   const reviewTime =
-    isOwnerTask && reviewRecord?.reviewedAt
-      ? new Date(reviewRecord.reviewedAt).getTime()
+    task.isOwnerTask && task.reviewedAt
+      ? new Date(task.reviewedAt).getTime()
       : 0;
 
-  if (reviewTime > statusTime && reviewRecord?.reviewedBy) {
+  if (reviewTime > statusTime && task.reviewedBy) {
     return {
-      user: reviewRecord.reviewedBy,
-      time: formatTimestamp(reviewRecord.reviewedAt),
+      user: task.reviewedBy,
+      time: formatTimestamp(task.reviewedAt),
     };
   }
 
-  if (statusRecord?.updatedBy) {
+  if (task.updatedBy) {
     return {
-      user: statusRecord.updatedBy,
-      time: formatTimestamp(statusRecord.updatedAt),
+      user: task.updatedBy,
+      time: formatTimestamp(task.updatedAt),
     };
   }
 
@@ -60,14 +57,12 @@ function getLatestUpdateMeta(statusRecord, reviewRecord, isOwnerTask) {
 export default function TaskTable({
   tasks,
   currentUser,
-  allUsers,
-  statusMap,
-  ownerMap,
-  ownerReviewMap,
   registeredStudents,
   canUpdateStatus,
   canUpdateOwner,
   canUpdateOwnerReview,
+  updatingTaskId,
+  isLoading,
   onStatusChange,
   onOwnerChange,
   onOwnerReviewChange,
@@ -85,12 +80,16 @@ export default function TaskTable({
               ? 'Student mode: update task statuses only for tasks assigned to you. Other tasks, owners, and Owner Review statuses are read-only.'
               : canUpdateOwner
               ? 'Owner mode: reassign task owners to registered Students, and update Owner Review Status on Owner-assigned tasks only.'
-              : 'Mentor mode (Read-Only): view all tasks, statuses, Owner Review statuses, assigned students, and update history. Editing is disabled.'}
+              : 'Mentor mode (Read-Only): view all tasks, statuses, Owner Review statuses, assigned students, and activity history. Editing is disabled.'}
           </p>
         </div>
       </div>
 
-      {tasks.length === 0 ? (
+      {isLoading && tasks.length === 0 ? (
+        <div className="empty-state">
+          <p>Loading tasks from SQLite...</p>
+        </div>
+      ) : tasks.length === 0 ? (
         <div className="empty-state">
           <p>No tasks match the current search or filter criteria.</p>
           <button
@@ -121,37 +120,24 @@ export default function TaskTable({
             </thead>
             <tbody>
               {tasks.map((task) => {
-                const statusRecord = statusMap[task.id];
-                const ownerRecord = ownerMap[task.id];
-                const reviewRecord = ownerReviewMap[task.id];
-                const currentStatus = statusRecord?.status || DEFAULT_STATUS;
-                const currentOwner = ownerRecord?.owner || task.owner;
-                const ownerAssigned = isOwnerAssignedTask(
-                  task,
-                  ownerMap,
-                  allUsers
-                );
+                const currentStatus = task.status || DEFAULT_STATUS;
+                const currentOwner = task.assignedOwner || task.originalOwner;
+                const ownerAssigned = Boolean(task.isOwnerTask);
                 const assignedToCurrentStudent =
                   canUpdateStatus &&
-                  isTaskAssignedToStudent(task, ownerMap, currentUser);
+                  isTaskAssignedToStudent(
+                    { ...task, owner: currentOwner },
+                    {},
+                    currentUser
+                  );
                 const currentReviewStatus =
-                  reviewRecord?.reviewStatus || DEFAULT_OWNER_REVIEW_STATUS;
+                  task.reviewStatus || DEFAULT_OWNER_REVIEW_STATUS;
                 const overdue = isTaskOverdue(task, currentStatus);
-                const completedAtLabel = formatTimestamp(
-                  statusRecord?.completedAt
-                );
-                const reviewedAtLabel = formatTimestamp(
-                  reviewRecord?.reviewedAt
-                );
-                const reassignedAtLabel = formatTimestamp(
-                  ownerRecord?.updatedAt
-                );
-                const latestMeta = getLatestUpdateMeta(
-                  statusRecord,
-                  reviewRecord,
-                  ownerAssigned
-                );
+                const completedAtLabel = formatTimestamp(task.completedAt);
+                const reviewedAtLabel = formatTimestamp(task.reviewedAt);
+                const latestMeta = getLatestUpdateMeta(task);
                 const ownerInStudents = studentNames.includes(currentOwner);
+                const isBusy = updatingTaskId === task.id;
 
                 const rowClasses = [
                   task.milestone ? 'row-milestone' : '',
@@ -179,6 +165,7 @@ export default function TaskTable({
                         <select
                           aria-label={`Assigned owner for ${task.id}`}
                           value={currentOwner}
+                          disabled={isBusy}
                           onChange={(event) =>
                             onOwnerChange(task.id, event.target.value)
                           }
@@ -199,12 +186,12 @@ export default function TaskTable({
                         <span>{currentOwner}</span>
                       )}
 
-                      {ownerRecord?.updatedBy && (
-                        <div className="owner-meta">
-                          Assigned by {ownerRecord.updatedBy}
-                          {reassignedAtLabel ? ` · ${reassignedAtLabel}` : ''}
-                        </div>
-                      )}
+                      {task.originalOwner &&
+                        currentOwner !== task.originalOwner && (
+                          <div className="owner-meta">
+                            Original: {task.originalOwner}
+                          </div>
+                        )}
                     </td>
 
                     <td>
@@ -222,7 +209,7 @@ export default function TaskTable({
                       </div>
                     </td>
 
-                    <td className="cell-duration">{task.durationLabel}</td>
+                    <td className="cell-duration">{task.duration}</td>
 
                     <td className="cell-stage">
                       <span className="stage-pill">{task.stage}</span>
@@ -236,6 +223,7 @@ export default function TaskTable({
                           <select
                             aria-label={`Status for ${task.id}`}
                             value={currentStatus}
+                            disabled={isBusy}
                             onChange={(event) =>
                               onStatusChange(task.id, event.target.value)
                             }
@@ -260,13 +248,12 @@ export default function TaskTable({
                         </span>
                       )}
 
-                      {currentStatus === 'Completed' &&
-                        statusRecord?.completedBy && (
-                          <div className="completion-meta">
-                            Completed by {statusRecord.completedBy}
-                            {completedAtLabel ? ` · ${completedAtLabel}` : ''}
-                          </div>
-                        )}
+                      {currentStatus === 'Completed' && task.completedBy && (
+                        <div className="completion-meta">
+                          Completed by {task.completedBy}
+                          {completedAtLabel ? ` · ${completedAtLabel}` : ''}
+                        </div>
+                      )}
 
                       {ownerAssigned && (
                         <div className="owner-review-block">
@@ -277,6 +264,7 @@ export default function TaskTable({
                             <select
                               aria-label={`Owner review status for ${task.id}`}
                               value={currentReviewStatus}
+                              disabled={isBusy}
                               onChange={(event) =>
                                 onOwnerReviewChange(task.id, event.target.value)
                               }
@@ -301,9 +289,9 @@ export default function TaskTable({
                           )}
 
                           {currentReviewStatus === 'Reviewed' &&
-                            reviewRecord?.reviewedBy && (
+                            task.reviewedBy && (
                               <div className="review-meta">
-                                Reviewed by {reviewRecord.reviewedBy}
+                                Reviewed by {task.reviewedBy}
                                 {reviewedAtLabel ? ` · ${reviewedAtLabel}` : ''}
                               </div>
                             )}

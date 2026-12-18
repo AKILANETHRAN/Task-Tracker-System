@@ -1018,6 +1018,166 @@
   margin: 0 0 14px;
 }
 
+.session-status-card {
+  text-align: left;
+}
+
+.session-recovery-actions {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  margin-top: 12px;
+}
+
+.session-recovery-actions .btn-primary {
+  padding: 0 18px;
+}
+
+.sync-alert {
+  align-items: center;
+}
+
+.sync-alert-text {
+  flex: 1;
+}
+
+.dashboard-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.sync-indicator {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+/* Activity Log */
+.activity-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-lg);
+  padding: 22px 24px;
+  box-shadow: var(--shadow-sm);
+}
+
+.activity-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+
+.activity-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.activity-filter-select {
+  min-width: 220px;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  border: 0;
+}
+
+.activity-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.activity-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+}
+
+.activity-item-main {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.activity-item-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.activity-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.activity-badge-status {
+  background: #dbeafe;
+  color: #1d4ed8;
+}
+
+.activity-badge-owner {
+  background: #f3e8ff;
+  color: #6b21a8;
+}
+
+.activity-badge-review {
+  background: #fef3c7;
+  color: #b45309;
+}
+
+.activity-task-title {
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.activity-change-text {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--text-secondary);
+}
+
+.activity-value-old {
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.activity-value-new {
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.activity-time {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
 /* Responsive adjustments */
 @media (max-width: 1120px) {
   .summary-cards-grid {

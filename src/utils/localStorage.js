@@ -20,11 +20,85 @@ import {
 export const STORAGE_KEYS = Object.freeze({
   USERS: 'task_tracker_users',
   AUTH_SESSION: 'task_tracker_auth_session',
+  AUTH_TOKEN: 'task_tracker_auth_token',
   ORIGINAL_TASKS: 'task_tracker_original_tasks',
   TASK_STATUSES: 'task_tracker_task_statuses',
   TASK_OWNERS: 'task_tracker_task_owners',
   OWNER_REVIEWS: 'task_tracker_owner_reviews',
+  LEGACY_BACKUP: 'task_tracker_legacy_backup_v1',
 });
+
+/**
+ * Preserve a one-time backup snapshot of pre-API LocalStorage data without deleting existing keys.
+ */
+export function backupLegacyLocalStorage() {
+  try {
+    if (window.localStorage.getItem(STORAGE_KEYS.LEGACY_BACKUP)) {
+      return;
+    }
+
+    const legacyKeys = [
+      STORAGE_KEYS.USERS,
+      STORAGE_KEYS.ORIGINAL_TASKS,
+      STORAGE_KEYS.TASK_STATUSES,
+      STORAGE_KEYS.TASK_OWNERS,
+      STORAGE_KEYS.OWNER_REVIEWS,
+    ];
+
+    const snapshot = {};
+    let hasLegacyData = false;
+
+    for (const key of legacyKeys) {
+      const value = window.localStorage.getItem(key);
+      if (value !== null) {
+        hasLegacyData = true;
+        try {
+          snapshot[key] = JSON.parse(value);
+        } catch {
+          snapshot[key] = value;
+        }
+      }
+    }
+
+    if (hasLegacyData) {
+      window.localStorage.setItem(
+        STORAGE_KEYS.LEGACY_BACKUP,
+        JSON.stringify({
+          backedUpAt: new Date().toISOString(),
+          data: snapshot,
+        })
+      );
+    }
+  } catch (error) {
+    console.error('Failed to back up LocalStorage data:', error);
+  }
+}
+
+export function saveAuthToken(token) {
+  if (!token) return;
+  try {
+    window.localStorage.setItem(STORAGE_KEYS.AUTH_TOKEN, token);
+  } catch (error) {
+    console.error('Failed to save auth token:', error);
+  }
+}
+
+export function loadAuthToken() {
+  try {
+    return window.localStorage.getItem(STORAGE_KEYS.AUTH_TOKEN) || null;
+  } catch (error) {
+    console.error('Failed to load auth token:', error);
+    return null;
+  }
+}
+
+export function clearAuthToken() {
+  try {
+    window.localStorage.removeItem(STORAGE_KEYS.AUTH_TOKEN);
+  } catch (error) {
+    console.error('Failed to clear auth token:', error);
+  }
+}
 
 /**
  * Load all registered users from LocalStorage, seeding and migrating safely if needed.

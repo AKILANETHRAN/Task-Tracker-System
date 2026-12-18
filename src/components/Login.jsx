@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { ROLE_LABELS, ROLE_OPTIONS, ROLES } from '../data/users';
-import { authenticateUser, registerUser } from '../utils/localStorage';
+import { loginApi, registerApi } from '../utils/api';
 
 const INITIAL_REGISTER_FORM = {
   fullName: '',
@@ -13,21 +13,22 @@ const INITIAL_REGISTER_FORM = {
 export default function Login({ onLoginSuccess }) {
   const [activeTab, setActiveTab] = useState('login');
 
-  // Login form state
-  const [loginRole, setLoginRole] = useState(ROLES.STUDENT);
+  // Login form state (phone number + password only; backend identifies role)
   const [loginPhone, setLoginPhone] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
   const [showLoginPassword, setShowLoginPassword] = useState(false);
   const [loginError, setLoginError] = useState('');
   const [loginFieldErrors, setLoginFieldErrors] = useState({});
+  const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [registrationNotice, setRegistrationNotice] = useState('');
 
-  // Register form state
+  // Register form state (Student, Owner, Mentor)
   const [registerForm, setRegisterForm] = useState(INITIAL_REGISTER_FORM);
   const [showRegisterPassword, setShowRegisterPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [registerError, setRegisterError] = useState('');
   const [registerFieldErrors, setRegisterFieldErrors] = useState({});
+  const [isRegistering, setIsRegistering] = useState(false);
 
   const switchTab = (nextTab) => {
     setActiveTab(nextTab);
@@ -40,29 +41,48 @@ export default function Login({ onLoginSuccess }) {
     }
   };
 
-  const handleLoginRoleChange = (roleValue) => {
-    setLoginRole(roleValue);
-    if (loginError) setLoginError('');
-    if (loginFieldErrors.role) {
-      setLoginFieldErrors((prev) => ({ ...prev, role: '' }));
-    }
-  };
-
-  const handleLoginSubmit = (event) => {
+  const handleLoginSubmit = async (event) => {
     event.preventDefault();
     setRegistrationNotice('');
 
-    const result = authenticateUser(loginPhone, loginPassword, loginRole);
+    const normalizedPhone = loginPhone.trim();
+    const normalizedPassword = loginPassword.trim();
+    const fieldErrors = {};
 
-    if (!result.success) {
-      setLoginError(result.error || 'Invalid credentials.');
-      setLoginFieldErrors(result.fieldErrors || {});
+    if (!normalizedPhone) {
+      fieldErrors.phone = 'Please enter your registered 10-digit phone number.';
+    } else if (!/^\d{10}$/.test(normalizedPhone)) {
+      fieldErrors.phone = 'Phone number must be exactly 10 digits.';
+    }
+
+    if (!normalizedPassword) {
+      fieldErrors.password = 'Please enter your password.';
+    }
+
+    if (Object.keys(fieldErrors).length > 0) {
+      setLoginFieldErrors(fieldErrors);
+      setLoginError('Please enter a valid phone number and password.');
       return;
     }
 
+    setIsLoggingIn(true);
     setLoginError('');
     setLoginFieldErrors({});
-    onLoginSuccess(result.user);
+
+    try {
+      const response = await loginApi({
+        phone: normalizedPhone,
+        password: normalizedPassword,
+      });
+      onLoginSuccess({
+        token: response.token,
+        user: response.user,
+      });
+    } catch (error) {
+      setLoginError(error.message || 'Sign in failed. Please try again.');
+    } finally {
+      setIsLoggingIn(false);
+    }
   };
 
   const handleRegisterFieldChange = (field) => (event) => {
@@ -77,36 +97,81 @@ export default function Login({ onLoginSuccess }) {
     }
   };
 
-  const handleRegisterSubmit = (event) => {
+  const handleRegisterSubmit = async (event) => {
     event.preventDefault();
 
-    const result = registerUser(registerForm);
+    const fullName = registerForm.fullName.trim();
+    const phone = registerForm.phone.trim();
+    const password = registerForm.password.trim();
+    const confirmPassword = registerForm.confirmPassword.trim();
+    const role = registerForm.role;
+    const fieldErrors = {};
 
-    if (!result.success) {
-      setRegisterError(result.error || 'Registration failed.');
-      setRegisterFieldErrors(result.fieldErrors || {});
+    if (!fullName) {
+      fieldErrors.fullName = 'Full Name is required.';
+    } else if (fullName.length < 2) {
+      fieldErrors.fullName = 'Full Name must be at least 2 characters.';
+    }
+
+    if (!phone) {
+      fieldErrors.phone = 'Phone Number is required.';
+    } else if (!/^\d{10}$/.test(phone)) {
+      fieldErrors.phone = 'Phone Number must be exactly 10 digits.';
+    }
+
+    if (![ROLES.STUDENT, ROLES.OWNER, ROLES.MENTOR].includes(role)) {
+      fieldErrors.role = 'Please select Student, Owner, or Mentor.';
+    }
+
+    if (!password) {
+      fieldErrors.password = 'Password is required.';
+    } else if (password.length < 4) {
+      fieldErrors.password = 'Password must be at least 4 characters.';
+    }
+
+    if (!confirmPassword) {
+      fieldErrors.confirmPassword = 'Please confirm your password.';
+    } else if (password !== confirmPassword) {
+      fieldErrors.confirmPassword = 'Passwords do not match.';
+    }
+
+    if (Object.keys(fieldErrors).length > 0) {
+      setRegisterFieldErrors(fieldErrors);
+      setRegisterError('Please correct the highlighted registration fields.');
       return;
     }
 
-    const registeredPhone = result.user.phone;
-    const registeredRole = result.user.role;
-    const roleLabel = ROLE_LABELS[registeredRole] || registeredRole;
-
-    setRegisterForm(INITIAL_REGISTER_FORM);
+    setIsRegistering(true);
     setRegisterError('');
     setRegisterFieldErrors({});
-    setShowRegisterPassword(false);
-    setShowConfirmPassword(false);
 
-    setLoginRole(registeredRole);
-    setLoginPhone(registeredPhone);
-    setLoginPassword('');
-    setLoginError('');
-    setLoginFieldErrors({});
-    setRegistrationNotice(
-      `Account created for ${result.user.name} (${roleLabel}). Please sign in with your phone number, password, and selected role.`
-    );
-    setActiveTab('login');
+    try {
+      const response = await registerApi({
+        name: fullName,
+        phone,
+        password,
+        role,
+      });
+
+      const registeredUser = response.user;
+      const roleLabel = ROLE_LABELS[registeredUser.role] || registeredUser.role;
+
+      setRegisterForm(INITIAL_REGISTER_FORM);
+      setShowRegisterPassword(false);
+      setShowConfirmPassword(false);
+      setLoginPhone(registeredUser.phone);
+      setLoginPassword('');
+      setLoginError('');
+      setLoginFieldErrors({});
+      setRegistrationNotice(
+        `Account created for ${registeredUser.name} (${roleLabel}). Please sign in with your phone number and password.`
+      );
+      setActiveTab('login');
+    } catch (error) {
+      setRegisterError(error.message || 'Registration failed. Please try again.');
+    } finally {
+      setIsRegistering(false);
+    }
   };
 
   return (
@@ -152,8 +217,8 @@ export default function Login({ onLoginSuccess }) {
         {activeTab === 'login' ? (
           <div role="tabpanel" aria-labelledby="tab-login">
             <p className="login-subtitle">
-              Select your registered role and sign in with your 10-digit phone
-              number and password.
+              Sign in with your registered 10-digit phone number and password.
+              Your role is identified automatically.
             </p>
 
             {registrationNotice && (
@@ -172,43 +237,6 @@ export default function Login({ onLoginSuccess }) {
             )}
 
             <form className="login-form" onSubmit={handleLoginSubmit} noValidate>
-              <div className="form-group">
-                <span className="form-label">Select Role</span>
-                <div
-                  className="role-selector-grid role-selector-three"
-                  role="radiogroup"
-                  aria-label="Login role"
-                >
-                  {ROLE_OPTIONS.map((option) => (
-                    <label
-                      key={option.value}
-                      className={`role-option-card ${
-                        loginRole === option.value ? 'is-selected' : ''
-                      } ${loginFieldErrors.role ? 'has-error' : ''}`}
-                    >
-                      <input
-                        type="radio"
-                        name="loginRole"
-                        value={option.value}
-                        checked={loginRole === option.value}
-                        onChange={() => handleLoginRoleChange(option.value)}
-                      />
-                      <div>
-                        <span className="role-option-title">
-                          {option.label}
-                        </span>
-                        <span className="role-option-desc">
-                          {option.description}
-                        </span>
-                      </div>
-                    </label>
-                  ))}
-                </div>
-                {loginFieldErrors.role && (
-                  <p className="field-error">{loginFieldErrors.role}</p>
-                )}
-              </div>
-
               <div className="form-group">
                 <label htmlFor="login-phone" className="form-label">
                   Phone Number
@@ -293,16 +321,20 @@ export default function Login({ onLoginSuccess }) {
                 )}
               </div>
 
-              <button type="submit" className="btn-primary login-submit-btn">
-                Sign In
+              <button
+                type="submit"
+                className="btn-primary login-submit-btn"
+                disabled={isLoggingIn}
+              >
+                {isLoggingIn ? 'Signing In...' : 'Sign In'}
               </button>
             </form>
           </div>
         ) : (
           <div role="tabpanel" aria-labelledby="tab-register">
             <p className="login-subtitle">
-              Register as a Student, Owner, or Mentor using your 10-digit phone
-              number.
+              Create your Student, Owner, or Mentor account using your 10-digit
+              phone number.
             </p>
 
             {registerError && (
@@ -499,8 +531,12 @@ export default function Login({ onLoginSuccess }) {
                 )}
               </div>
 
-              <button type="submit" className="btn-primary login-submit-btn">
-                Create Account
+              <button
+                type="submit"
+                className="btn-primary login-submit-btn"
+                disabled={isRegistering}
+              >
+                {isRegistering ? 'Creating Account...' : 'Create Account'}
               </button>
             </form>
           </div>
@@ -509,7 +545,7 @@ export default function Login({ onLoginSuccess }) {
         <footer className="login-footer">
           <p>
             {activeTab === 'login'
-              ? 'New user? Switch to Register to create a Student, Owner, or Mentor account.'
+              ? 'New user? Switch to Register to create an account.'
               : 'Already registered? Switch to Login to sign in.'}
           </p>
         </footer>

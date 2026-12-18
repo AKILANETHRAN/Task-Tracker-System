@@ -1,0 +1,71 @@
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import cors from 'cors';
+import dotenv from 'dotenv';
+import express from 'express';
+import { closeDatabase, getDatabase } from './config/database.js';
+import { seedDatabase } from './database/seed.js';
+import authRoutes from './routes/authRoutes.js';
+import taskRoutes from './routes/taskRoutes.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+dotenv.config({ path: path.join(__dirname, '.env') });
+
+export function createApp() {
+  const app = express();
+
+  const allowedOrigin = process.env.CLIENT_ORIGIN || 'http://localhost:5173';
+  app.use(
+    cors({
+      origin: allowedOrigin,
+      credentials: true,
+    })
+  );
+  app.use(express.json());
+
+  app.get('/api/health', (_req, res) => {
+    res.status(200).json({ status: 'ok' });
+  });
+
+  app.use('/api/auth', authRoutes);
+  app.use('/api', taskRoutes);
+
+  app.use((_req, res) => {
+    res.status(404).json({ error: 'API route not found.' });
+  });
+
+  app.use((err, _req, res, _next) => {
+    console.error('Unhandled server error:', err);
+    res.status(500).json({ error: 'Internal server error.' });
+  });
+
+  return app;
+}
+
+const isExecutedDirectly =
+  process.argv[1] &&
+  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isExecutedDirectly) {
+  const db = getDatabase();
+  seedDatabase(db);
+
+  const port = Number(process.env.PORT) || 5000;
+  const app = createApp();
+
+  const server = app.listen(port, () => {
+    console.log(`Task Tracker API listening on http://localhost:${port}`);
+  });
+
+  const shutdown = () => {
+    server.close(() => {
+      closeDatabase();
+      process.exit(0);
+    });
+  };
+
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+}
