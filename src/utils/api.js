@@ -1,4 +1,10 @@
-const rawBaseUrl = import.meta.env?.VITE_API_URL || 'http://localhost:5000';
+const envApiUrl = import.meta.env?.VITE_API_URL;
+const rawBaseUrl =
+  envApiUrl !== undefined && envApiUrl !== ''
+    ? envApiUrl
+    : import.meta.env?.PROD
+      ? ''
+      : 'http://localhost:5000';
 export const API_BASE_URL = rawBaseUrl.replace(/\/+$/, '');
 
 export class ApiError extends Error {

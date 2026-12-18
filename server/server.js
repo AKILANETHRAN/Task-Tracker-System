@@ -16,10 +16,22 @@ dotenv.config({ path: path.join(__dirname, '.env') });
 export function createApp() {
   const app = express();
 
-  const allowedOrigin = process.env.CLIENT_ORIGIN || 'http://localhost:5173';
+  const allowedOrigin = process.env.CLIENT_ORIGIN;
+  const allowedOrigins = allowedOrigin
+    ? allowedOrigin.split(',').map((item) => item.trim()).filter(Boolean)
+    : [];
   app.use(
     cors({
-      origin: allowedOrigin,
+      origin: (origin, callback) => {
+        if (!origin) return callback(null, true);
+        if (allowedOrigins.length > 0) {
+          return callback(null, allowedOrigins.includes(origin));
+        }
+        if (process.env.VERCEL || origin === 'http://localhost:5173') {
+          return callback(null, true);
+        }
+        return callback(null, false);
+      },
       credentials: true,
     })
   );

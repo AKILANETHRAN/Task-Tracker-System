@@ -17,10 +17,15 @@ let dbInstance = null;
  * Resolve configured SQLite file path safely inside server root unless absolute.
  */
 export function resolveDatabasePath() {
-  const configuredPath = process.env.DB_PATH || DEFAULT_DB_PATH;
-  return path.isAbsolute(configuredPath)
-    ? configuredPath
-    : path.resolve(SERVER_ROOT, configuredPath);
+  if (process.env.DB_PATH) {
+    return path.isAbsolute(process.env.DB_PATH)
+      ? process.env.DB_PATH
+      : path.resolve(SERVER_ROOT, process.env.DB_PATH);
+  }
+  if (process.env.VERCEL) {
+    return path.join('/tmp', 'task_tracker.sqlite');
+  }
+  return path.resolve(SERVER_ROOT, DEFAULT_DB_PATH);
 }
 
 function getColumnNames(db, tableName) {

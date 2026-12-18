@@ -12,15 +12,25 @@ import { closeDatabase, getDatabase } from '../config/database.js';
 const BCRYPT_SALT_ROUNDS = 10;
 
 /**
- * Idempotently seed predefined users, all 26 original Excel tasks,
- * default statuses, and default owner reviews for Owner-assigned tasks.
- * Existing user accounts, task assignments, statuses, and reviews are never overwritten.
+ * Idempotently seed the 7 default accounts (matching existing accounts by phone number
+ * and updating their name, role, and password hash without changing existing IDs),
+ * plus all 26 original Excel tasks and initial status/review rows.
+ * Never deletes other accounts or overwrites existing task updates.
  */
 export function seedDatabase(db = getDatabase()) {
-  const selectUserStmt = db.prepare('SELECT id FROM users WHERE id = ? OR phone = ?');
+  const selectUserByPhoneStmt = db.prepare(
+    'SELECT id, name, phone, password_hash, role FROM users WHERE phone = ?'
+  );
   const insertUserStmt = db.prepare(`
-    INSERT OR IGNORE INTO users (id, name, phone, password_hash, role, created_at)
+    INSERT INTO users (id, name, phone, password_hash, role, created_at)
     VALUES (@id, @name, @phone, @password_hash, @role, @created_at)
+  `);
+  const updateUserByIdStmt = db.prepare(`
+    UPDATE users
+    SET name = @name,
+        role = @role,
+        password_hash = @password_hash
+    WHERE id = @id
   `);
 
   const insertTaskStmt = db.prepare(`
@@ -44,28 +54,60 @@ export function seedDatabase(db = getDatabase()) {
     VALUES (?, ?)
   `);
 
-  const preparedUsers = PREDEFINED_USERS.map((user) => {
-    const existing = selectUserStmt.get(user.id, user.phone);
+  const userActions = PREDEFINED_USERS.map((user) => {
+    const existing = selectUserByPhoneStmt.get(user.phone);
+
+    if (existing) {
+      const passwordMatches = bcrypt.compareSync(
+        user.password,
+        existing.password_hash
+      );
+      const needsUpdate =
+        existing.name !== user.name ||
+        existing.role !== user.role ||
+        !passwordMatches;
+
+      return {
+        mode: needsUpdate ? 'update' : 'noop',
+        payload: needsUpdate
+          ? {
+              id: existing.id,
+              name: user.name,
+              role: user.role,
+              password_hash: passwordMatches
+                ? existing.password_hash
+                : bcrypt.hashSync(user.password, BCRYPT_SALT_ROUNDS),
+            }
+          : null,
+      };
+    }
+
     return {
-      id: user.id,
-      name: user.name,
-      phone: user.phone,
-      password_hash: existing
-        ? null
-        : bcrypt.hashSync(user.password, BCRYPT_SALT_ROUNDS),
-      role: user.role,
-      created_at: user.registeredAt || new Date().toISOString(),
+      mode: 'insert',
+      payload: {
+        id: user.id,
+        name: user.name,
+        phone: user.phone,
+        password_hash: bcrypt.hashSync(user.password, BCRYPT_SALT_ROUNDS),
+        role: user.role,
+        created_at: user.registeredAt || new Date().toISOString(),
+      },
     };
   });
 
   const runSeed = db.transaction(() => {
     let insertedUsers = 0;
+    let updatedUsers = 0;
     let insertedTasks = 0;
 
-    for (const user of preparedUsers) {
-      if (!user.password_hash) continue;
-      const result = insertUserStmt.run(user);
-      insertedUsers += result.changes;
+    for (const action of userActions) {
+      if (action.mode === 'insert') {
+        const result = insertUserStmt.run(action.payload);
+        insertedUsers += result.changes;
+      } else if (action.mode === 'update') {
+        const result = updateUserByIdStmt.run(action.payload);
+        updatedUsers += result.changes;
+      }
     }
 
     for (const task of EXCEL_TASKS) {
@@ -95,6 +137,7 @@ export function seedDatabase(db = getDatabase()) {
 
     return {
       insertedUsers,
+      updatedUsers,
       insertedTasks,
       totalUsers: db.prepare('SELECT COUNT(*) AS count FROM users').get().count,
       totalTasks: db.prepare('SELECT COUNT(*) AS count FROM tasks').get().count,
