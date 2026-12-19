@@ -12,45 +12,21 @@ import { closeDatabase, getDatabase } from '../config/database.js';
 const BCRYPT_SALT_ROUNDS = 10;
 
 /**
- * Idempotently seed the 7 default accounts (matching existing accounts by phone number
- * and updating their name, role, and password hash without changing existing IDs),
- * plus all 26 original Excel tasks and initial status/review rows.
+ * Seed local development accounts and the original tasks and status/review rows.
+ * Never overwrite existing accounts or create known-password accounts on Vercel.
  * Works identically on both PostgreSQL (Neon) and SQLite.
  */
 export async function seedDatabase(dbArg) {
   const db = dbArg || (await getDatabase());
 
   const userActions = [];
-  for (const user of PREDEFINED_USERS) {
+  for (const user of process.env.VERCEL ? [] : PREDEFINED_USERS) {
     const existing = await db.queryOne(
       'SELECT id, name, phone, password_hash, role FROM users WHERE phone = ?',
       [user.phone]
     );
 
-    if (existing) {
-      const passwordMatches = bcrypt.compareSync(
-        user.password,
-        existing.password_hash
-      );
-      const needsUpdate =
-        existing.name !== user.name ||
-        existing.role !== user.role ||
-        !passwordMatches;
-
-      userActions.push({
-        mode: needsUpdate ? 'update' : 'noop',
-        payload: needsUpdate
-          ? {
-              id: existing.id,
-              name: user.name,
-              role: user.role,
-              password_hash: passwordMatches
-                ? existing.password_hash
-                : bcrypt.hashSync(user.password, BCRYPT_SALT_ROUNDS),
-            }
-          : null,
-      });
-    } else {
+    if (!existing) {
       userActions.push({
         mode: 'insert',
         payload: {
@@ -80,15 +56,6 @@ export async function seedDatabase(dbArg) {
           [id, name, phone, password_hash, role, created_at]
         );
         insertedUsers += result.changes;
-      } else if (action.mode === 'update') {
-        const { id, name, role, password_hash } = action.payload;
-        const result = await tx.execute(
-          `UPDATE users
-           SET name = ?, role = ?, password_hash = ?
-           WHERE id = ?`,
-          [name, role, password_hash, id]
-        );
-        updatedUsers += result.changes;
       }
     }
 
