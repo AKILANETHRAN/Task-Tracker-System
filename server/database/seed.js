@@ -5,11 +5,25 @@ import {
   DEFAULT_OWNER_REVIEW_STATUS,
   DEFAULT_STATUS,
   EXCEL_TASKS,
+  TASK_STATUSES,
 } from '../../src/data/tasks.js';
 import { PREDEFINED_USERS } from '../../src/data/users.js';
 import { closeDatabase, getDatabase } from '../config/database.js';
 
 const BCRYPT_SALT_ROUNDS = 10;
+const ALLOWED_SEED_STATUSES = new Set(TASK_STATUSES);
+
+/**
+ * Normalize seed status values so legacy 'Not Started' or any invalid default
+ * becomes 'Pending' before insertion into task_statuses.
+ */
+export function normalizeSeedStatus(status) {
+  if (typeof status !== 'string') return 'Pending';
+  const trimmed = status.trim();
+  if (trimmed === 'Not Started') return 'Pending';
+  if (ALLOWED_SEED_STATUSES.has(trimmed)) return trimmed;
+  return 'Pending';
+}
 
 /**
  * Seed local development accounts and the original tasks and status/review rows.
@@ -85,12 +99,20 @@ export async function seedDatabase(dbArg) {
       );
       insertedTasks += result.changes;
 
-      await tx.execute(
-        `INSERT INTO task_statuses (task_id, status)
-         VALUES (?, ?)
-         ON CONFLICT(task_id) DO NOTHING`,
-        [task.id, DEFAULT_STATUS]
+      const existingStatus = await tx.queryOne(
+        'SELECT task_id FROM task_statuses WHERE task_id = ?',
+        [task.id]
       );
+
+      if (!existingStatus) {
+        const safeStatus = normalizeSeedStatus(task.status ?? DEFAULT_STATUS);
+        await tx.execute(
+          `INSERT INTO task_statuses (task_id, status)
+           VALUES (?, ?)
+           ON CONFLICT(task_id) DO NOTHING`,
+          [task.id, safeStatus]
+        );
+      }
 
       if (task.owner.trim().toLowerCase() === 'owner') {
         await tx.execute(

@@ -6,6 +6,10 @@ const ACTION_META = Object.freeze({
     label: 'Status Updated',
     className: 'activity-badge-status',
   },
+  STATUS_AUTO_UPDATED: {
+    label: 'Auto-Started',
+    className: 'activity-badge-auto',
+  },
   OWNER_REASSIGNED: {
     label: 'Owner Reassigned',
     className: 'activity-badge-owner',
@@ -94,7 +98,10 @@ export default function ActivityLog({ logs, isLoading }) {
               label: log.action,
               className: 'activity-badge-status',
             };
-            const roleLabel = ROLE_LABELS[log.user_role] || log.user_role;
+            const roleLabel =
+              log.user_role === 'system'
+                ? 'System'
+                : ROLE_LABELS[log.user_role] || log.user_role;
 
             return (
               <li key={log.id} className="activity-item">

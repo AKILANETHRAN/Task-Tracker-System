@@ -154,6 +154,8 @@ export function getUserPermissions(user) {
     canViewTasks: isStudent || isOwner || isMentor,
     canViewActivityLogs: isMentor,
     canUpdateTaskStatus: isStudent,
+    canTransitionTaskToReview: isStudent,
+    canCompleteOwnerTask: isOwner,
     canUpdateTaskOwner: isOwner,
     canUpdateOwnerReview: isOwner,
     canEditTaskDetails: false,

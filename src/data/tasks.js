@@ -1,10 +1,17 @@
 export const TASK_STATUSES = Object.freeze([
-  'Not Started',
+  'Pending',
   'In Progress',
+  'Review',
   'Completed',
 ]);
 
-export const DEFAULT_STATUS = 'Not Started';
+export const DEFAULT_STATUS = 'Pending';
+
+export const LEGACY_STATUS_MAP = Object.freeze({
+  'Not Started': 'Pending',
+});
+
+export const IST_TIMEZONE = 'Asia/Kolkata';
 
 export const OWNER_REVIEW_STATUSES = Object.freeze([
   'Not Yet Reviewed',
@@ -436,36 +443,121 @@ const MONTHS = Object.freeze({
   dec: 11,
 });
 
+function padTwo(num) {
+  return String(num).padStart(2, '0');
+}
+
+/**
+ * Return today's calendar date key ("YYYY-MM-DD") in Asia/Kolkata (IST).
+ */
+export function getTodayDateKeyIST(referenceDate = new Date()) {
+  const date = referenceDate instanceof Date ? referenceDate : new Date(referenceDate);
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: IST_TIMEZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(date);
+
+  const year = parts.find((p) => p.type === 'year')?.value;
+  const month = parts.find((p) => p.type === 'month')?.value;
+  const day = parts.find((p) => p.type === 'day')?.value;
+
+  return `${year}-${month}-${day}`;
+}
+
+/**
+ * Parse a task date label (e.g. "Fri 18 Dec", "18 Dec 2026", or "2026-12-18")
+ * into a canonical calendar date key ("YYYY-MM-DD").
+ */
+export function parseTaskDateKey(dateLabel) {
+  if (!dateLabel || typeof dateLabel !== 'string') return null;
+  const trimmed = dateLabel.trim();
+
+  // ISO date-only or ISO timestamp prefix
+  const isoMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})(?:$|[T\s])/);
+  if (isoMatch) {
+    return `${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}`;
+  }
+
+  // Excel label such as "Fri 18 Dec" or "18 Dec 2026"
+  const labelMatch = trimmed.match(
+    /^(?:[A-Za-z]+\s+)?(\d{1,2})\s+([A-Za-z]+)(?:\s+(\d{4}))?$/
+  );
+  if (!labelMatch) return null;
+
+  const dayOfMonth = Number(labelMatch[1]);
+  const monthIndex = MONTHS[labelMatch[2].slice(0, 3).toLowerCase()];
+  const year = labelMatch[3] ? Number(labelMatch[3]) : TASK_SOURCE_METADATA.scheduleYear;
+  if (
+    monthIndex === undefined ||
+    Number.isNaN(dayOfMonth) ||
+    dayOfMonth < 1 ||
+    dayOfMonth > 31 ||
+    Number.isNaN(year)
+  ) {
+    return null;
+  }
+
+  return `${year}-${padTwo(monthIndex + 1)}-${padTwo(dayOfMonth)}`;
+}
+
 /**
  * Parse an Excel date label such as "Fri 18 Dec" into a local Date (year 2026).
  */
 export function parseTaskDate(dateLabel) {
-  if (!dateLabel || typeof dateLabel !== 'string') return null;
-  const match = dateLabel.trim().match(/^(?:[A-Za-z]+\s+)?(\d{1,2})\s+([A-Za-z]+)$/);
-  if (!match) return null;
-
-  const dayOfMonth = Number(match[1]);
-  const monthIndex = MONTHS[match[2].slice(0, 3).toLowerCase()];
-  if (monthIndex === undefined || Number.isNaN(dayOfMonth)) return null;
-
-  return new Date(TASK_SOURCE_METADATA.scheduleYear, monthIndex, dayOfMonth);
+  const key = parseTaskDateKey(dateLabel);
+  if (!key) return null;
+  const [year, month, day] = key.split('-').map(Number);
+  return new Date(year, month - 1, day);
 }
 
 /**
- * Determine whether a task is overdue relative to today's calendar date.
+ * True when today's IST date is on or after the task's start_date.
+ */
+export function isTaskStartDateArrived(task, referenceDate = new Date()) {
+  if (!task) return false;
+  const startKey = parseTaskDateKey(task.startDate ?? task.start_date);
+  if (!startKey) return false;
+  return getTodayDateKeyIST(referenceDate) >= startKey;
+}
+
+/**
+ * Determine whether a task is overdue relative to today's IST calendar date.
+ * Completed tasks are never overdue.
  */
 export function isTaskOverdue(task, status, referenceDate = new Date()) {
   if (!task || status === 'Completed') return false;
-  const endDate = parseTaskDate(task.endDate);
-  if (!endDate) return false;
+  const endKey = parseTaskDateKey(task.endDate ?? task.end_date);
+  if (!endKey) return false;
+  return getTodayDateKeyIST(referenceDate) > endKey;
+}
 
-  const todayStart = new Date(
-    referenceDate.getFullYear(),
-    referenceDate.getMonth(),
-    referenceDate.getDate()
-  );
+/**
+ * True when today's IST date is within [start_date, end_date] inclusive
+ * and the task status is 'In Progress'.
+ */
+export function isTaskCurrentOngoing(task, status, referenceDate = new Date()) {
+  if (!task || status !== 'In Progress') return false;
+  const startKey = parseTaskDateKey(task.startDate ?? task.start_date);
+  const endKey = parseTaskDateKey(task.endDate ?? task.end_date);
+  if (!startKey || !endKey) return false;
+  const todayKey = getTodayDateKeyIST(referenceDate);
+  return todayKey >= startKey && todayKey <= endKey;
+}
 
-  return todayStart.getTime() > endDate.getTime();
+/**
+ * Determine row background visual state with strict priority:
+ * 1. completed
+ * 2. overdue (end_date passed and not Completed)
+ * 3. ongoing (within [start_date, end_date] inclusive and In Progress)
+ * 4. default
+ */
+export function getTaskRowVisualState(task, status, referenceDate = new Date()) {
+  if (status === 'Completed') return 'completed';
+  if (isTaskOverdue(task, status, referenceDate)) return 'overdue';
+  if (isTaskCurrentOngoing(task, status, referenceDate)) return 'ongoing';
+  return 'default';
 }
 
 /**

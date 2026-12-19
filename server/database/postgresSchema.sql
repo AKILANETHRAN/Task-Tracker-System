@@ -27,7 +27,7 @@ CREATE TABLE IF NOT EXISTS tasks (
 CREATE TABLE IF NOT EXISTS task_statuses (
   id SERIAL PRIMARY KEY,
   task_id TEXT NOT NULL UNIQUE REFERENCES tasks(id) ON DELETE CASCADE,
-  status TEXT NOT NULL DEFAULT 'Not Started' CHECK (status IN ('Not Started', 'In Progress', 'Completed')),
+  status TEXT NOT NULL DEFAULT 'Pending' CHECK (status IN ('Pending', 'In Progress', 'Review', 'Completed')),
   updated_by TEXT REFERENCES users(id) ON DELETE SET NULL,
   updated_by_name TEXT,
   updated_at TEXT,

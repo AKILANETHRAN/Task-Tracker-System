@@ -5,9 +5,15 @@ import {
 import { getDatabase } from '../config/database.js';
 import {
   ROLES,
+  evaluateStatusTransition,
   isOwnerAssignedTaskRow,
   isTaskAssignedToStudentRow,
 } from '../utils/permissions.js';
+import {
+  computeDashboardSummary,
+  getUnusualTaskStatuses,
+  reconcilePendingTasks,
+} from '../utils/statusScheduler.js';
 import {
   validateOwnerBody,
   validateReviewBody,
@@ -89,12 +95,20 @@ async function getFormattedTaskById(db, taskId) {
 export async function getTasks(req, res, next) {
   try {
     const db = await getDatabase();
-    const [rows, students, owners] = await Promise.all([
+
+    // Server-side reconciliation ensures missed cron runs do not leave
+    // eligible Pending tasks stuck after their IST start date arrives.
+    const reconciliation = await reconcilePendingTasks(db, {
+      trigger: 'fetch_reconcile',
+    });
+
+    const [rows, students, owners, unusualStatuses] = await Promise.all([
       db.queryAll(`${TASK_SELECT_SQL} ORDER BY t.excel_row ASC`),
       db.queryAll(
         "SELECT id, name, role FROM users WHERE role = 'student' ORDER BY name ASC"
       ),
       db.queryAll("SELECT name FROM users WHERE role = 'owner'"),
+      getUnusualTaskStatuses(db),
     ]);
 
     const ownerNamesSet = new Set(
@@ -105,9 +119,14 @@ export async function getTasks(req, res, next) {
       rows.map((row) => formatTaskRow(row, db, ownerNamesSet))
     );
 
+    const summary = computeDashboardSummary(tasks);
+
     return res.status(200).json({
       tasks,
       students,
+      summary,
+      autoUpdatedCount: reconciliation.updatedCount,
+      unusualStatuses,
     });
   } catch (error) {
     return next(error);
@@ -116,9 +135,10 @@ export async function getTasks(req, res, next) {
 
 export async function updateTaskStatus(req, res, next) {
   try {
-    if (req.user?.role !== ROLES.STUDENT) {
+    const role = req.user?.role;
+    if (role !== ROLES.STUDENT && role !== ROLES.OWNER) {
       return res.status(403).json({
-        error: 'Permission denied: only Students can update task statuses.',
+        error: 'Permission denied: Mentors have read-only access and cannot update task statuses.',
       });
     }
 
@@ -131,52 +151,96 @@ export async function updateTaskStatus(req, res, next) {
     const { status: nextStatus } = validation;
     const db = await getDatabase();
 
-    const task = await db.queryOne('SELECT * FROM tasks WHERE id = ?', [taskId]);
-    if (!task) {
-      return res.status(404).json({ error: `Task '${taskId}' not found.` });
-    }
+    // Ensure eligible Pending tasks reflect their current IST state before evaluating transitions.
+    await reconcilePendingTasks(db, { trigger: 'status_update_check' });
 
-    if (!isTaskAssignedToStudentRow(task, req.user)) {
-      return res.status(403).json({
-        error:
-          'Permission denied: Students can update status only on tasks assigned to them.',
-      });
-    }
-
-    const existingStatusRow = await db.queryOne(
-      'SELECT status FROM task_statuses WHERE task_id = ?',
-      [taskId]
-    );
-    const oldStatus = existingStatusRow?.status || DEFAULT_STATUS;
     const timestamp = new Date().toISOString();
     const isCompleted = nextStatus === 'Completed';
 
-    await db.transaction(async (tx) => {
-      await tx.execute(
-        `INSERT INTO task_statuses (
-           task_id, status, updated_by, updated_by_name, updated_at,
-           completed_by, completed_by_name, completed_at
-         )
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(task_id) DO UPDATE SET
-           status = excluded.status,
-           updated_by = excluded.updated_by,
-           updated_by_name = excluded.updated_by_name,
-           updated_at = excluded.updated_at,
-           completed_by = excluded.completed_by,
-           completed_by_name = excluded.completed_by_name,
-           completed_at = excluded.completed_at`,
-        [
-          taskId,
-          nextStatus,
-          req.user.id,
-          req.user.name,
-          timestamp,
-          isCompleted ? req.user.id : null,
-          isCompleted ? req.user.name : null,
-          isCompleted ? timestamp : null,
-        ]
+    const outcome = await db.transaction(async (tx) => {
+      const task = await tx.queryOne('SELECT * FROM tasks WHERE id = ?', [taskId]);
+      if (!task) {
+        return {
+          ok: false,
+          status: 404,
+          error: `Task '${taskId}' not found.`,
+        };
+      }
+
+      const lockClause = tx.isPostgres ? ' FOR UPDATE' : '';
+      const existingStatusRow = await tx.queryOne(
+        `SELECT task_id, status FROM task_statuses WHERE task_id = ?${lockClause}`,
+        [taskId]
       );
+      const oldStatus = existingStatusRow?.status || DEFAULT_STATUS;
+
+      const assignedToStudent =
+        role === ROLES.STUDENT ? isTaskAssignedToStudentRow(task, req.user) : false;
+
+      const transition = evaluateStatusTransition({
+        currentStatus: oldStatus,
+        nextStatus,
+        userRole: role,
+        isAssignedToStudent: assignedToStudent,
+      });
+
+      if (!transition.allowed) {
+        return {
+          ok: false,
+          status: transition.status,
+          error: transition.error,
+        };
+      }
+
+      const updateResult = existingStatusRow
+        ? await tx.execute(
+            `UPDATE task_statuses
+             SET status = ?,
+                 updated_by = ?,
+                 updated_by_name = ?,
+                 updated_at = ?,
+                 completed_by = ?,
+                 completed_by_name = ?,
+                 completed_at = ?
+             WHERE task_id = ? AND status = ?`,
+            [
+              nextStatus,
+              req.user.id,
+              req.user.name,
+              timestamp,
+              isCompleted ? req.user.id : null,
+              isCompleted ? req.user.name : null,
+              isCompleted ? timestamp : null,
+              taskId,
+              oldStatus,
+            ]
+          )
+        : await tx.execute(
+            `INSERT INTO task_statuses (
+               task_id, status, updated_by, updated_by_name, updated_at,
+               completed_by, completed_by_name, completed_at
+             )
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(task_id) DO NOTHING`,
+            [
+              taskId,
+              nextStatus,
+              req.user.id,
+              req.user.name,
+              timestamp,
+              isCompleted ? req.user.id : null,
+              isCompleted ? req.user.name : null,
+              isCompleted ? timestamp : null,
+            ]
+          );
+
+      if (updateResult.changes !== 1) {
+        return {
+          ok: false,
+          status: 409,
+          error: 'Task status was changed by another request. Please refresh and try again.',
+        };
+      }
 
       await tx.execute(
         `INSERT INTO activity_logs (
@@ -193,7 +257,13 @@ export async function updateTaskStatus(req, res, next) {
           timestamp,
         ]
       );
+
+      return { ok: true };
     });
+
+    if (!outcome.ok) {
+      return res.status(outcome.status).json({ error: outcome.error });
+    }
 
     return res.status(200).json({
       task: await getFormattedTaskById(db, taskId),

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   DEFAULT_STATUS,
   TASK_SOURCE_METADATA,
+  isTaskOverdue,
   matchesAssignedMember,
   parseTaskDate,
 } from '../data/tasks';
@@ -38,6 +39,7 @@ export default function Dashboard({
   const [tasks, setTasks] = useState([]);
   const [registeredStudents, setRegisteredStudents] = useState([]);
   const [activityLogs, setActivityLogs] = useState([]);
+  const [unusualStatuses, setUnusualStatuses] = useState([]);
   const [filters, setFilters] = useState(INITIAL_FILTERS);
   const [isLoading, setIsLoading] = useState(true);
   const [isSyncing, setIsSyncing] = useState(false);
@@ -76,6 +78,11 @@ export default function Dashboard({
         );
         setActivityLogs(
           Array.isArray(activityPayload.logs) ? activityPayload.logs : []
+        );
+        setUnusualStatuses(
+          Array.isArray(tasksPayload.unusualStatuses)
+            ? tasksPayload.unusualStatuses
+            : []
         );
         setApiError('');
         setLastSyncedAt(new Date().toISOString());
@@ -122,8 +129,12 @@ export default function Dashboard({
   };
 
   const handleStatusChange = async (taskId, nextStatus) => {
-    if (!permissions.canUpdateTaskStatus) {
-      setApiError('Permission denied: only Students can update task statuses.');
+    const canTransition =
+      permissions.canTransitionTaskToReview ||
+      permissions.canCompleteOwnerTask ||
+      permissions.canUpdateTaskStatus;
+    if (!canTransition) {
+      setApiError('Permission denied: your role cannot update task statuses.');
       return;
     }
 
@@ -214,19 +225,28 @@ export default function Dashboard({
     return Array.from(names);
   }, [registeredStudents, tasks]);
 
+  // Global summary counts always reflect all database tasks (independent of table filters).
   const summary = useMemo(() => {
-    let notStarted = 0;
+    let pending = 0;
     let inProgress = 0;
+    let review = 0;
     let completed = 0;
+    let overdue = 0;
 
     for (const task of tasks) {
       const status = task.status || DEFAULT_STATUS;
-      if (status === 'Completed') {
-        completed += 1;
+      if (status === 'Pending') {
+        pending += 1;
       } else if (status === 'In Progress') {
         inProgress += 1;
-      } else {
-        notStarted += 1;
+      } else if (status === 'Review') {
+        review += 1;
+      } else if (status === 'Completed') {
+        completed += 1;
+      }
+
+      if (isTaskOverdue(task, status)) {
+        overdue += 1;
       }
     }
 
@@ -236,9 +256,11 @@ export default function Dashboard({
 
     return {
       total,
-      notStarted,
+      pending,
       inProgress,
+      review,
       completed,
+      overdue,
       completionPct,
     };
   }, [tasks]);
@@ -268,7 +290,11 @@ export default function Dashboard({
       }
 
       const taskStatus = task.status || DEFAULT_STATUS;
-      if (filters.status !== 'All' && taskStatus !== filters.status) {
+      if (filters.status === 'Overdue') {
+        if (!isTaskOverdue(task, taskStatus)) {
+          return false;
+        }
+      } else if (filters.status !== 'All' && taskStatus !== filters.status) {
         return false;
       }
 
@@ -311,19 +337,19 @@ export default function Dashboard({
     ? {
         className: 'role-info-student',
         pillClass: 'access-pill-student',
-        pillText: 'Student · Assigned Task Status Updates',
+        pillText: 'Student · Submit In Progress to Review',
         title: `Student Access (${roleLabel}):`,
         message:
-          'You can update Task Statuses only for tasks assigned to you. Other tasks, task owners, and Owner Review statuses are read-only.',
+          'You can move your assigned In Progress tasks to Review. Pending → In Progress happens automatically at midnight IST, and only the Owner can mark Review tasks as Completed.',
       }
     : permissions.isOwner
     ? {
         className: 'role-info-owner',
         pillClass: 'access-pill-owner',
-        pillText: 'Owner · Assignment & Owner Review',
+        pillText: 'Owner · Reassign, Review & Complete',
         title: `Owner Access (${roleLabel}):`,
         message:
-          'You can reassign task owners to registered Students and update Owner Review Status on Owner-assigned tasks only. Student task statuses are read-only.',
+          'You can reassign task owners to registered Students, update Owner Review Status on Owner-assigned tasks, and mark any task in Review as Completed. Pending and In Progress tasks cannot be completed directly.',
       }
     : {
         className: 'role-info-mentor',
@@ -364,6 +390,15 @@ export default function Dashboard({
         </div>
       )}
 
+      {unusualStatuses.length > 0 && (
+        <div className="alert-warning sync-alert" role="status">
+          <strong>Unusual status preserved:</strong>{' '}
+          {unusualStatuses
+            .map((item) => `${item.task_id} (${item.status})`)
+            .join(', ')}
+        </div>
+      )}
+
       <section className="dashboard-header-card" aria-labelledby="dashboard-title">
         <div className="dashboard-header-top">
           <div>
@@ -398,15 +433,21 @@ export default function Dashboard({
           </div>
         </div>
 
+        <p className="summary-scope-note">
+          Global totals across all <strong>{summary.total}</strong> database tasks
+          (independent of table filters below). Overdue is counted separately from
+          workflow statuses; Completed tasks are never overdue.
+        </p>
+
         <div className="summary-cards-grid">
           <article className="summary-card">
             <span className="summary-label">Total Tasks</span>
             <strong className="summary-value">{summary.total}</strong>
           </article>
 
-          <article className="summary-card summary-card-neutral">
-            <span className="summary-label">Not Started</span>
-            <strong className="summary-value">{summary.notStarted}</strong>
+          <article className="summary-card summary-card-pending">
+            <span className="summary-label">Pending</span>
+            <strong className="summary-value">{summary.pending}</strong>
           </article>
 
           <article className="summary-card summary-card-progress">
@@ -414,9 +455,36 @@ export default function Dashboard({
             <strong className="summary-value">{summary.inProgress}</strong>
           </article>
 
+          <article className="summary-card summary-card-review">
+            <span className="summary-label">Review</span>
+            <strong className="summary-value">{summary.review}</strong>
+          </article>
+
           <article className="summary-card summary-card-completed">
             <span className="summary-label">Completed</span>
             <strong className="summary-value">{summary.completed}</strong>
+          </article>
+
+          <article className="summary-card summary-card-overdue">
+            <div className="summary-card-label-row">
+              <svg
+                className="summary-overdue-icon"
+                viewBox="0 0 24 24"
+                width="16"
+                height="16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <circle cx="12" cy="12" r="9" />
+                <path d="M12 7v5l3 2" />
+              </svg>
+              <span className="summary-label">Overdue</span>
+            </div>
+            <strong className="summary-value">{summary.overdue}</strong>
           </article>
 
           <article className="summary-card summary-card-pct">
@@ -456,6 +524,7 @@ export default function Dashboard({
         currentUser={user}
         registeredStudents={registeredStudents}
         canUpdateStatus={permissions.canUpdateTaskStatus}
+        canCompleteOwnerTask={Boolean(permissions.canCompleteOwnerTask)}
         canUpdateOwner={permissions.canUpdateTaskOwner}
         canUpdateOwnerReview={permissions.canUpdateOwnerReview}
         updatingTaskId={updatingTaskId}

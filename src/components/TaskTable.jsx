@@ -2,14 +2,15 @@ import {
   DEFAULT_OWNER_REVIEW_STATUS,
   DEFAULT_STATUS,
   OWNER_REVIEW_STATUSES,
-  TASK_STATUSES,
+  getTaskRowVisualState,
   isTaskAssignedToStudent,
   isTaskOverdue,
 } from '../data/tasks';
 
 const STATUS_CLASS_MAP = Object.freeze({
-  'Not Started': 'status-badge-not-started',
+  Pending: 'status-badge-pending',
   'In Progress': 'status-badge-in-progress',
+  Review: 'status-badge-review',
   Completed: 'status-badge-completed',
 });
 
@@ -59,6 +60,7 @@ export default function TaskTable({
   currentUser,
   registeredStudents,
   canUpdateStatus,
+  canCompleteOwnerTask = false,
   canUpdateOwner,
   canUpdateOwnerReview,
   updatingTaskId,
@@ -77,11 +79,26 @@ export default function TaskTable({
           <h2 className="card-heading">Project Tasks</h2>
           <p className="table-subtitle">
             {canUpdateStatus
-              ? 'Student mode: update task statuses only for tasks assigned to you. Other tasks, owners, and Owner Review statuses are read-only.'
+              ? 'Student mode: submit your assigned In Progress tasks for Review. Completed status and Owner Reviews are restricted to the Owner.'
               : canUpdateOwner
-              ? 'Owner mode: reassign task owners to registered Students, and update Owner Review Status on Owner-assigned tasks only.'
+              ? 'Owner mode: reassign task owners to registered Students, update Owner Review on Owner-assigned tasks, and mark reviewed tasks assigned to any member (including Owner tasks) as Completed.'
               : 'Mentor mode (Read-Only): view all tasks, statuses, Owner Review statuses, assigned students, and activity history. Editing is disabled.'}
           </p>
+        </div>
+
+        <div className="row-legend" aria-label="Task row colour legend">
+          <span className="legend-item">
+            <span className="legend-swatch legend-overdue" aria-hidden="true" />
+            Overdue
+          </span>
+          <span className="legend-item">
+            <span className="legend-swatch legend-ongoing" aria-hidden="true" />
+            Ongoing (In Progress)
+          </span>
+          <span className="legend-item">
+            <span className="legend-swatch legend-completed" aria-hidden="true" />
+            Completed
+          </span>
         </div>
       </div>
 
@@ -115,6 +132,7 @@ export default function TaskTable({
                 <th scope="col">Stage</th>
                 <th scope="col">Dependencies</th>
                 <th scope="col">Status</th>
+                <th scope="col">Owner Review</th>
                 <th scope="col">Last Updated</th>
               </tr>
             </thead>
@@ -130,9 +148,14 @@ export default function TaskTable({
                     {},
                     currentUser
                   );
+                const canStudentSubmitReview =
+                  assignedToCurrentStudent && currentStatus === 'In Progress';
+                const canOwnerMarkCompleted =
+                  canCompleteOwnerTask && currentStatus === 'Review';
                 const currentReviewStatus =
                   task.reviewStatus || DEFAULT_OWNER_REVIEW_STATUS;
                 const overdue = isTaskOverdue(task, currentStatus);
+                const visualState = getTaskRowVisualState(task, currentStatus);
                 const completedAtLabel = formatTimestamp(task.completedAt);
                 const reviewedAtLabel = formatTimestamp(task.reviewedAt);
                 const latestMeta = getLatestUpdateMeta(task);
@@ -140,15 +163,25 @@ export default function TaskTable({
                 const isBusy = updatingTaskId === task.id;
 
                 const rowClasses = [
-                  task.milestone ? 'row-milestone' : '',
-                  overdue ? 'row-overdue' : '',
-                  currentStatus === 'Completed' ? 'row-completed' : '',
+                  visualState === 'completed'
+                    ? 'row-completed'
+                    : visualState === 'overdue'
+                    ? 'row-overdue'
+                    : visualState === 'ongoing'
+                    ? 'row-ongoing'
+                    : task.milestone
+                    ? 'row-milestone'
+                    : '',
                 ]
                   .filter(Boolean)
                   .join(' ');
 
                 return (
-                  <tr key={task.id} className={rowClasses}>
+                  <tr
+                    key={task.id}
+                    className={rowClasses}
+                    data-row-state={visualState}
+                  >
                     <td className="cell-id">
                       <span className="task-id-code">{task.id}</span>
                       {task.milestone && (
@@ -218,35 +251,58 @@ export default function TaskTable({
                     <td className="cell-deps">{task.dependencies}</td>
 
                     <td className="cell-status">
-                      {assignedToCurrentStudent ? (
-                        <div className="status-editor">
-                          <select
-                            aria-label={`Status for ${task.id}`}
-                            value={currentStatus}
-                            disabled={isBusy}
-                            onChange={(event) =>
-                              onStatusChange(task.id, event.target.value)
-                            }
-                            className={`status-select ${
-                              STATUS_CLASS_MAP[currentStatus] || ''
+                      <div className="status-stack">
+                        {canStudentSubmitReview ? (
+                          <>
+                            <select
+                              aria-label={`Status for ${task.id}`}
+                              value={currentStatus}
+                              disabled={isBusy}
+                              onChange={(event) => {
+                                const nextValue = event.target.value;
+                                if (nextValue === 'Review') {
+                                  onStatusChange(task.id, 'Review');
+                                }
+                              }}
+                              className={`status-select ${
+                                STATUS_CLASS_MAP[currentStatus] || 'status-badge-in-progress'
+                              }`}
+                            >
+                              <option value="In Progress">In Progress</option>
+                              <option value="Review">Review</option>
+                            </select>
+                            <button
+                              type="button"
+                              className="status-action-btn status-action-review"
+                              disabled={isBusy}
+                              aria-label={`Submit ${task.id} for Review`}
+                              onClick={() => onStatusChange(task.id, 'Review')}
+                            >
+                              {isBusy ? 'Updating...' : 'Submit for Review'}
+                            </button>
+                          </>
+                        ) : (
+                          <span
+                            className={`status-badge ${
+                              STATUS_CLASS_MAP[currentStatus] || 'status-badge-pending'
                             }`}
                           >
-                            {TASK_STATUSES.map((statusOption) => (
-                              <option key={statusOption} value={statusOption}>
-                                {statusOption}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                      ) : (
-                        <span
-                          className={`status-badge ${
-                            STATUS_CLASS_MAP[currentStatus] || ''
-                          }`}
-                        >
-                          {currentStatus}
-                        </span>
-                      )}
+                            {currentStatus}
+                          </span>
+                        )}
+
+                        {canOwnerMarkCompleted && (
+                          <button
+                            type="button"
+                            className="status-action-btn status-action-complete"
+                            disabled={isBusy}
+                            aria-label={`Mark ${task.id} as Completed`}
+                            onClick={() => onStatusChange(task.id, 'Completed')}
+                          >
+                            {isBusy ? 'Updating...' : 'Mark Completed'}
+                          </button>
+                        )}
+                      </div>
 
                       {currentStatus === 'Completed' && task.completedBy && (
                         <div className="completion-meta">
@@ -254,12 +310,11 @@ export default function TaskTable({
                           {completedAtLabel ? ` · ${completedAtLabel}` : ''}
                         </div>
                       )}
+                    </td>
 
-                      {ownerAssigned && (
-                        <div className="owner-review-block">
-                          <span className="owner-review-label">
-                            Owner Review
-                          </span>
+                    <td className="cell-owner-review">
+                      {ownerAssigned ? (
+                        <div className="owner-review-cell">
                           {canUpdateOwnerReview ? (
                             <select
                               aria-label={`Owner review status for ${task.id}`}
@@ -296,6 +351,8 @@ export default function TaskTable({
                               </div>
                             )}
                         </div>
+                      ) : (
+                        <span className="muted-dash">—</span>
                       )}
                     </td>
 

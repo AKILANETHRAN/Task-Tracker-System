@@ -4,7 +4,9 @@ import cors from 'cors';
 import dotenv from 'dotenv';
 import express from 'express';
 import { closeDatabase, getDatabase } from './config/database.js';
+import { activateScheduledTasks } from './controllers/cronController.js';
 import { seedDatabase } from './database/seed.js';
+import { reconcilePendingTasks } from './utils/statusScheduler.js';
 import authRoutes from './routes/authRoutes.js';
 import taskRoutes from './routes/taskRoutes.js';
 
@@ -50,6 +52,8 @@ export function createApp() {
     }
   });
 
+  app.get('/api/cron/activate-tasks', activateScheduledTasks);
+
   app.use('/api/auth', authRoutes);
   app.use('/api', taskRoutes);
 
@@ -72,6 +76,7 @@ const isExecutedDirectly =
 if (isExecutedDirectly) {
   const db = await getDatabase();
   await seedDatabase(db);
+  await reconcilePendingTasks(db, { trigger: 'startup' });
 
   const port = Number(process.env.PORT) || 5000;
   const app = createApp();

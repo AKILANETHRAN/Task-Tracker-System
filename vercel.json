@@ -4,6 +4,12 @@
       "includeFiles": "server/database/*.sql"
     }
   },
+  "crons": [
+    {
+      "path": "/api/cron/activate-tasks",
+      "schedule": "30 19 * * *"
+    }
+  ],
   "rewrites": [
     {
       "source": "/api/(.*)",

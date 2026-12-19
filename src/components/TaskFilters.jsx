@@ -133,6 +133,7 @@ export default function TaskFilters({
                 {status}
               </option>
             ))}
+            <option value="Overdue">Overdue</option>
           </select>
         </div>
 

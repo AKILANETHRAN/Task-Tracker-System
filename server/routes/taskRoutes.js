@@ -22,7 +22,7 @@ router.get(
 
 router.patch(
   '/tasks/:id/status',
-  requireRoles(ROLES.STUDENT),
+  requireRoles(ROLES.STUDENT, ROLES.OWNER),
   updateTaskStatus
 );
 
